@@ -48,7 +48,7 @@ class Order extends Model
         'tenant_id', 'order_number', 'customer_id', 'sale_id', 'branch_id', 'status',
         'payment_method', 'payment_account_id', 'payment_status', 'payment_proof', 'payment_reference',
         'customer_name', 'phone', 'email', 'address', 'city', 'notes',
-        'subtotal', 'discount', 'coupon_id', 'coupon_code', 'tax_rate', 'tax', 'shipping_fee', 'total',
+        'subtotal', 'deal_discount', 'discount', 'coupon_id', 'coupon_code', 'tax_rate', 'tax', 'shipping_fee', 'total',
         'courier', 'tracking_number', 'confirmed_at', 'shipped_at', 'delivered_at', 'cancelled_at',
         'cancel_reason', 'seen_at', 'handled_by',
     ];
@@ -57,6 +57,7 @@ class Order extends Model
     {
         return [
             'subtotal' => 'decimal:2',
+            'deal_discount' => 'decimal:2',
             'discount' => 'decimal:2',
             'tax_rate' => 'decimal:2',
             'tax' => 'decimal:2',
@@ -73,6 +74,21 @@ class Order extends Model
     public function getRouteKeyName(): string
     {
         return 'order_number';
+    }
+
+    /**
+     * New orders (no branch yet) plus orders shipping from a branch the
+     * signed-in staff member works in. Owners see everything.
+     */
+    public function scopeVisibleToStaff(Builder $query): Builder
+    {
+        $context = tenancy();
+
+        if (! $context->user() || $context->user()->isOwner()) {
+            return $query;
+        }
+
+        return $query->where(fn (Builder $q) => $q->whereNull('orders.branch_id')->orWhereIn('orders.branch_id', $context->allowedBranchIds()));
     }
 
     /* Relationships ------------------------------------------------------ */

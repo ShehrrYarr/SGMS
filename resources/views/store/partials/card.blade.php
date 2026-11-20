@@ -12,6 +12,7 @@
     $hover = $product->colorImages->pluck('url')->first(fn ($url) => $url !== $image);
     $isNew = $product->created_at?->gt(now()->subDays(21));
     $url = route('store.product', $product->slug);
+    $deal = $soldOut ? null : $sf->dealsFor($product)->first();
 @endphp
 <article @class(['sf-card', 'is-soldout' => $soldOut])>
     <a href="{{ $url }}" class="sf-card__media" tabindex="-1" aria-hidden="true">
@@ -50,6 +51,7 @@
                 @if ($colors->count() > 5)<li class="sf-card__more">+{{ $colors->count() - 5 }}</li>@endif
             </ul>
         @endif
+        @if ($deal)<p class="sf-card__deal"><x-store.icon name="tag" /> {{ $deal->offer }}</p>@endif
         @if ($low)<p class="sf-card__low">Only {{ (int) $product->available }} left</p>@endif
     </div>
 </article>

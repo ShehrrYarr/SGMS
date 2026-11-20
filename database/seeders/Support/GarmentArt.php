@@ -153,6 +153,34 @@ SVG;
 SVG;
     }
 
+    /** A mobile-banking style transfer confirmation, used as a demo payment receipt. */
+    public static function transferReceipt(string $bank, string $toAccount, string $amount, string $reference, string $date): string
+    {
+        $e = fn (string $v) => htmlspecialchars($v, ENT_QUOTES | ENT_XML1);
+        $rows = '';
+
+        foreach ([['To', $toAccount], ['Reference', $reference], ['Date', $date], ['Status', 'Successful']] as $i => [$label, $value]) {
+            $y = 400 + $i * 70;
+            $rows .= "<text x=\"48\" y=\"{$y}\" font-size=\"22\" fill=\"#646a76\">{$e($label)}</text>"
+                ."<text x=\"472\" y=\"{$y}\" font-size=\"22\" font-weight=\"700\" text-anchor=\"end\" fill=\"#1b1f2a\">{$e($value)}</text>"
+                .'<line x1="48" x2="472" y1="'.($y + 24).'" y2="'.($y + 24).'" stroke="#e5e7eb"/>';
+        }
+
+        return <<<SVG
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 720" width="520" height="720" font-family="Arial, Helvetica, sans-serif">
+  <rect width="520" height="720" fill="#f6f7f9"/>
+  <rect width="520" height="96" fill="#0f5132"/>
+  <text x="48" y="60" font-size="28" font-weight="700" fill="#ffffff">{$e($bank)}</text>
+  <circle cx="260" cy="170" r="42" fill="#d1e7dd"/>
+  <path d="M240 170l14 14 28-30" fill="none" stroke="#0f5132" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="260" y="256" font-size="22" text-anchor="middle" fill="#646a76">Funds transfer</text>
+  <text x="260" y="306" font-size="40" font-weight="700" text-anchor="middle" fill="#1b1f2a">{$e($amount)}</text>
+  {$rows}
+  <text x="260" y="690" font-size="16" text-anchor="middle" fill="#9aa0a6">Demo receipt generated for the SGMS sample shop</text>
+</svg>
+SVG;
+    }
+
     protected static function isLight(string $hex): bool
     {
         [$r, $g, $b] = array_map('hexdec', str_split(ltrim($hex, '#'), 2));

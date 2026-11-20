@@ -32,6 +32,7 @@ new #[Layout('layouts.app')] #[Title('Online Order')] class extends Component {
 
     public function mount(Order $order): void
     {
+        abort_unless(! $order->branch_id || tenancy()->canAccessBranch($order->branch_id), 403, 'This order ships from another branch.');
         $this->orderId = $order->id;
 
         if (! $order->seen_at) {
@@ -247,6 +248,7 @@ new #[Layout('layouts.app')] #[Title('Online Order')] class extends Component {
                                     <td data-label="Product">
                                         <div class="fw-medium">{{ $item->product_name }}</div>
                                         <div class="small text-muted">{{ $item->variant_name }} <span class="font-monospace">{{ $item->variant?->sku }}</span></div>
+                                        @if ($item->deal_name)<span class="badge bg-success-subtle text-success mt-1"><i class="ri-price-tag-3-line me-1"></i>{{ $item->deal_name }}@if ((float) $item->discount > 0) · -{{ money($item->discount) }}@endif</span>@endif
                                     </td>
                                     <td data-label="Qty" class="text-md-center">{{ $item->quantity }}</td>
                                     <td data-label="Price" class="text-end tabular-nums">{{ money($item->unit_price) }}</td>
@@ -265,6 +267,7 @@ new #[Layout('layouts.app')] #[Title('Online Order')] class extends Component {
                 <div class="card-body border-top">
                     <div class="ms-auto" style="max-width: 320px">
                         <div class="d-flex justify-content-between small"><span class="text-muted">Subtotal</span><span>{{ money($order->subtotal) }}</span></div>
+                        @if ((float) $order->deal_discount > 0)<div class="d-flex justify-content-between small"><span class="text-muted">Deals</span><span class="text-success">-{{ money($order->deal_discount) }}</span></div>@endif
                         @if ((float) $order->discount > 0)<div class="d-flex justify-content-between small"><span class="text-muted">Discount {{ $order->coupon_code ? '('.$order->coupon_code.')' : '' }}</span><span class="text-success">-{{ money($order->discount) }}</span></div>@endif
                         @if ((float) $order->tax > 0)<div class="d-flex justify-content-between small"><span class="text-muted">Tax ({{ (float) $order->tax_rate }}%)</span><span>{{ money($order->tax) }}</span></div>@endif
                         <div class="d-flex justify-content-between small"><span class="text-muted">Delivery</span><span>{{ (float) $order->shipping_fee > 0 ? money($order->shipping_fee) : 'Free' }}</span></div>

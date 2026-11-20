@@ -15,7 +15,7 @@ class Sale extends Model
     use BelongsToTenant, HasBranchScope, HasFactory;
 
     protected $fillable = [
-        'tenant_id', 'branch_id', 'customer_id', 'invoice_number', 'subtotal', 'discount', 'tax', 'shipping_fee',
+        'tenant_id', 'branch_id', 'customer_id', 'invoice_number', 'subtotal', 'discount', 'coupon_id', 'coupon_code', 'coupon_discount', 'tax', 'shipping_fee',
         'total_amount', 'paid_amount', 'due_amount', 'returned_amount', 'payment_status',
         'payment_method', 'channel', 'sale_date', 'notes', 'created_by',
     ];
@@ -25,6 +25,7 @@ class Sale extends Model
         return [
             'subtotal' => 'decimal:2',
             'discount' => 'decimal:2',
+            'coupon_discount' => 'decimal:2',
             'tax' => 'decimal:2',
             'shipping_fee' => 'decimal:2',
             'total_amount' => 'decimal:2',
@@ -82,5 +83,39 @@ class Sale extends Model
             $paid <= 0 => 'unpaid',
             default => 'partial',
         };
+    }
+
+    /**
+     * What a returned piece of each line is worth, as a multiplier on the
+     * line's net unit price: the till discount is shared by every line, the
+     * coupon only by lines outside deals (the only ones it discounted), and
+     * tax follows. Delivery charges are not part of it. Over the whole bill
+     * it adds up to total - delivery.
+     *
+     * @return array<int, float> sale_item_id => multiplier
+     */
+    public function returnFactors(): array
+    {
+        $items = $this->relationLoaded('items') ? $this->items : $this->items()->get();
+        $subtotal = (float) $this->subtotal;
+        $discount = (float) $this->discount;
+        $coupon = min((float) $this->coupon_discount, $discount);
+        $manual = $discount - $coupon;
+        $eligible = (float) $items->whereNull('deal_id')->sum(fn ($item) => (float) $item->total_price);
+        $base = $subtotal - $discount;
+        $withTax = $base > 0 ? 1 + (float) $this->tax / $base : 0.0;
+
+        return $items->mapWithKeys(function (SaleItem $item) use ($subtotal, $manual, $coupon, $eligible, $withTax) {
+            $line = (float) $item->total_price;
+
+            if ($line <= 0) {
+                return [$item->id => 0.0];
+            }
+
+            $less = ($subtotal > 0 ? $manual * $line / $subtotal : 0)
+                + ($item->deal_id === null && $eligible > 0 ? $coupon * $line / $eligible : 0);
+
+            return [$item->id => max(0.0, ($line - $less) / $line) * $withTax];
+        })->all();
     }
 }

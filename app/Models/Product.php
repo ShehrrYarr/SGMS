@@ -20,7 +20,7 @@ class Product extends Model
     protected $fillable = [
         'tenant_id', 'category_id', 'brand_id', 'name', 'slug', 'sku', 'description',
         'image', 'size_chart', 'base_cost', 'base_price', 'compare_at_price', 'status',
-        'show_online', 'is_featured',
+        'show_online', 'allow_cod', 'is_featured',
     ];
 
     protected function casts(): array
@@ -30,6 +30,7 @@ class Product extends Model
             'base_price' => 'decimal:2',
             'compare_at_price' => 'decimal:2',
             'show_online' => 'boolean',
+            'allow_cod' => 'boolean',
             'is_featured' => 'boolean',
         ];
     }

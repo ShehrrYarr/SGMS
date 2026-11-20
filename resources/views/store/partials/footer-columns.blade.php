@@ -7,6 +7,7 @@
         @foreach ($sf->categories()->take(6) as $cat)
             <li><a href="{{ route('store.category', $cat->slug) }}">{{ $cat->name }}</a></li>
         @endforeach
+        @if ($sf->deals()->isNotEmpty())<li><a href="{{ route('store.deals') }}">Deals</a></li>@endif
         <li><a href="{{ route('store.shop', ['sale' => 1]) }}">Sale</a></li>
     </ul>
 </div>

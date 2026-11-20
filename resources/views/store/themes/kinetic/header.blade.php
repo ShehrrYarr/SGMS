@@ -16,6 +16,7 @@
             @foreach ($sf->categories()->take(6) as $cat)
                 <a href="{{ route('store.category', $cat->slug) }}" @class(['is-on' => request()->route('category')?->id === $cat->id])>{{ $cat->name }}</a>
             @endforeach
+            @if ($sf->deals()->isNotEmpty())<a href="{{ route('store.deals') }}">Deals</a>@endif
             <a href="{{ route('store.shop', ['sale' => 1]) }}" class="kn-nav__sale">Sale</a>
         </nav>
         @include('store.partials.header-icons')

@@ -41,6 +41,8 @@
                                     @if ($variant->color && $variant->size) <br> @endif
                                     @if ($variant->size)Size: {{ $variant->size->code }}@endif
                                 </p>
+                                @if ($tag = $summary['deal_tags'][$variant->id] ?? null)<p class="sf-line__deal"><x-store.icon name="tag" /> {{ $tag }}</p>@endif
+                                @unless ($variant->product->allow_cod)<p class="sf-line__note">Advance payment only</p>@endunless
                                 <p class="sf-line__unit">
                                     {{ $sf->price($line['unit_price']) }}
                                     @if ($line['compare_at'])<s class="sf-muted">{{ $sf->price($line['compare_at']) }}</s>@endif
@@ -90,6 +92,9 @@
 
                 <dl class="sf-totals">
                     <div><dt>Subtotal</dt><dd>{{ $sf->price($summary['subtotal']) }}</dd></div>
+                    @foreach ($summary['deals'] as $deal)
+                        <div class="sf-totals__save"><dt>{{ $deal['name'] }}@if ($deal['times'] > 1) ×{{ $deal['times'] }}@endif</dt><dd>-{{ $sf->price($deal['saving']) }}</dd></div>
+                    @endforeach
                     @if ($summary['discount'] > 0)<div class="sf-totals__save"><dt>Discount</dt><dd>-{{ $sf->price($summary['discount']) }}</dd></div>@endif
                     <div><dt>Delivery</dt><dd>{{ $summary['delivery'] > 0 ? $sf->price($summary['delivery']) : 'Free' }}</dd></div>
                     @if ($summary['tax'] > 0)<div><dt>Tax</dt><dd>{{ $sf->price($summary['tax']) }}</dd></div>@endif
@@ -99,7 +104,8 @@
                 <a href="{{ route('store.shop') }}" class="sf-btn sf-btn--ghost sf-btn--block">Continue shopping</a>
                 <ul class="sf-trust sf-trust--compact">
                     <li><x-store.icon name="shield" /><span>Your details are only used to deliver your order</span></li>
-                    @if (isset($sf->paymentMethods()['cod']))<li><x-store.icon name="cash" /><span>Pay cash when your order arrives</span></li>@endif
+                    @if (isset($sf->paymentMethods()['cod']) && $summary['prepaid_only']->isEmpty())<li><x-store.icon name="cash" /><span>Pay cash when your order arrives</span></li>@endif
+                    @if ($summary['prepaid_only']->isNotEmpty())<li><x-store.icon name="bank" /><span>{{ $summary['prepaid_only']->implode(', ') }} {{ $summary['prepaid_only']->count() > 1 ? 'need' : 'needs' }} advance payment, so this order is paid by transfer</span></li>@endif
                 </ul>
             </aside>
         </div>

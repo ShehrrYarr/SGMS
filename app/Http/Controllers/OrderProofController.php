@@ -7,13 +7,16 @@ use Illuminate\Support\Facades\Storage;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
 /**
- * Shows a shopper's payment receipt to shop staff (owner / manager). Receipts
- * are stored privately; this route is the only way to open one.
+ * Shows a shopper's payment receipt to shop staff. Receipts are stored
+ * privately; this route is the only way to open one. Staff tied to a branch
+ * see new orders and the orders their branch ships.
  */
 class OrderProofController extends Controller
 {
     public function __invoke(Order $order): StreamedResponse
     {
+        abort_unless(! $order->branch_id || tenancy()->canAccessBranch($order->branch_id), 403);
+
         $disk = $order->proofDisk();
         abort_unless($disk, 404);
 

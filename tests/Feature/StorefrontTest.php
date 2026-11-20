@@ -98,7 +98,7 @@ class StorefrontTest extends TestCase
         return app(OrderService::class)->place($details + [
             'name' => 'Ali Hassan', 'phone' => '0300 5556677', 'address' => 'House 1, Street 2', 'city' => 'Lahore',
             'payment_method' => $method, 'payment_account_id' => $accountId,
-        ]);
+        ], null, $method === 'cod' ? null : UploadedFile::fake()->image('receipt.png'));
     }
 
     public function test_every_theme_renders_the_store_pages(): void

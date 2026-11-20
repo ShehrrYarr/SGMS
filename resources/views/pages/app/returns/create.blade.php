@@ -4,6 +4,7 @@ use App\Exceptions\BusinessException;
 use App\Livewire\Concerns\InteractsWithUi;
 use App\Models\PaymentAccount;
 use App\Models\Sale;
+use App\Models\SaleItem;
 use App\Services\SaleReturnService;
 use Livewire\Attributes\Layout;
 use Livewire\Attributes\Title;
@@ -83,6 +84,22 @@ new #[Layout('layouts.app')] #[Title('Return / Exchange')] class extends Compone
         }
     }
 
+    /** Items sold together in a deal are returned together: one change moves the whole deal. */
+    public function updatedQuantities($value, $key): void
+    {
+        $item = SaleItem::query()->where('sale_id', $this->saleId)->find((int) $key);
+
+        if (! $item?->deal_group) {
+            return;
+        }
+
+        $on = (int) $value > 0;
+
+        foreach (SaleItem::query()->where('sale_id', $this->saleId)->where('deal_group', $item->deal_group)->get() as $member) {
+            $this->quantities[$member->id] = $on ? $member->returnable_quantity : 0;
+        }
+    }
+
     public function updatedMethod(string $value): void
     {
         if (in_array($value, ['cash', 'bank', 'wallet'], true)) {
@@ -130,12 +147,12 @@ new #[Layout('layouts.app')] #[Title('Return / Exchange')] class extends Compone
             'items.variant.product:id,name', 'items.variant.color:id,name,hex_code', 'items.variant.size:id,code', 'customer', 'branch',
         ])->find($this->saleId) : null;
 
-        $ratio = $sale && (float) $sale->subtotal > 0 ? (float) $sale->total_amount / (float) $sale->subtotal : 0;
+        $factors = $sale ? $sale->returnFactors() : [];
         $value = 0.0;
 
         if ($sale) {
             foreach ($sale->items as $item) {
-                $value += round($item->net_unit_price * $ratio, 2) * (int) ($this->quantities[$item->id] ?? 0);
+                $value += round($item->net_unit_price * ($factors[$item->id] ?? 0), 2) * (int) ($this->quantities[$item->id] ?? 0);
             }
         }
 
@@ -144,7 +161,7 @@ new #[Layout('layouts.app')] #[Title('Return / Exchange')] class extends Compone
 
         return [
             'sale' => $sale,
-            'ratio' => $ratio,
+            'factors' => $factors,
             'returnValue' => $value,
             'adjusted' => $adjusted,
             'accounts' => $sale ? PaymentAccount::query()->active()->usableAt($sale->branch_id)->get() : collect(),
@@ -188,13 +205,26 @@ new #[Layout('layouts.app')] #[Title('Return / Exchange')] class extends Compone
                             <tbody>
                                 @foreach ($sale->items as $item)
                                     <tr wire:key="ri-{{ $item->id }}">
-                                        <td data-label="Item"><div class="fw-semibold">{{ $item->variant->product->name }}</div><small class="text-muted">{{ $item->variant->variant_name }}</small></td>
+                                        <td data-label="Item">
+                                            <div class="fw-semibold">{{ $item->variant->product->name }}</div><small class="text-muted">{{ $item->variant->variant_name }}</small>
+                                            @if ($item->deal_name)
+                                                <div><span class="badge bg-success-subtle text-success" title="{{ $item->deal_group ? 'Sold together: returned together' : 'Per-piece deal' }}"><i class="ri-price-tag-3-line me-1"></i>{{ $item->deal_name }}@if ($item->deal_group) · set {{ $item->deal_group }}@endif</span></div>
+                                            @endif
+                                        </td>
                                         <td data-label="Sold" class="text-md-center">{{ $item->quantity }}</td>
                                         <td data-label="Returnable" class="text-md-center">{{ $item->returnable_quantity }}</td>
-                                        <td data-label="Refund / pc" class="text-end tabular-nums">{{ money(round($item->net_unit_price * $ratio, 2)) }}</td>
+                                        <td data-label="Refund / pc" class="text-end tabular-nums">{{ money(round($item->net_unit_price * ($factors[$item->id] ?? 0), 2)) }}</td>
                                         <td data-label="Return qty">
                                             @if ($item->returnable_quantity > 0)
-                                                <input wire:model.live.debounce.300ms="quantities.{{ $item->id }}" type="number" min="0" max="{{ $item->returnable_quantity }}" class="form-control form-control-sm">
+                                                @if ($item->deal_group)
+                                                    <div class="form-check form-switch mb-0" title="Return the whole deal">
+                                                        <input class="form-check-input" type="checkbox" id="rd-{{ $item->id }}" @checked((int) ($quantities[$item->id] ?? 0) > 0)
+                                                               wire:click="$set('quantities.{{ $item->id }}', {{ (int) ($quantities[$item->id] ?? 0) > 0 ? 0 : $item->returnable_quantity }})">
+                                                        <label class="form-check-label small" for="rd-{{ $item->id }}">{{ (int) ($quantities[$item->id] ?? 0) > 0 ? $item->returnable_quantity.' (whole deal)' : 'Return deal' }}</label>
+                                                    </div>
+                                                @else
+                                                    <input wire:model.live.debounce.300ms="quantities.{{ $item->id }}" type="number" min="0" max="{{ $item->returnable_quantity }}" class="form-control form-control-sm">
+                                                @endif
                                             @else
                                                 <span class="badge bg-light text-muted">Fully returned</span>
                                             @endif

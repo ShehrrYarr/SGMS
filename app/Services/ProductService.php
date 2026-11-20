@@ -32,6 +32,7 @@ class ProductService
                 'size_chart' => $data['size_chart'] ?? null,
                 'compare_at_price' => isset($data['compare_at_price']) && (float) $data['compare_at_price'] > 0 ? round_money($data['compare_at_price']) : null,
                 'show_online' => (bool) ($data['show_online'] ?? true),
+                'allow_cod' => (bool) ($data['allow_cod'] ?? true),
                 'is_featured' => (bool) ($data['is_featured'] ?? false),
             ]);
         });
@@ -79,6 +80,7 @@ class ProductService
             'retail_price' => round_money($attributes['retail_price'] ?? $product->base_price),
             'wholesale_price' => round_money($attributes['wholesale_price'] ?? 0),
             'alert_quantity' => (int) ($attributes['alert_quantity'] ?? 5),
+            'online_reserve' => max(0, (int) ($attributes['online_reserve'] ?? 0)),
         ]);
     }
 

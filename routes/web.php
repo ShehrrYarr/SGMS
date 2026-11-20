@@ -77,6 +77,14 @@ Route::prefix('app')->name('app.')->group(function () {
         Volt::route('returns', 'app.returns.index')->name('returns.index');
         Volt::route('returns/create', 'app.returns.create')->name('returns.create');
 
+        // Online store desk: every role. Order actions are limited to the staff
+        // member's own branch once an order is confirmed (see OrderService).
+        Volt::route('orders', 'app.orders.index')->name('orders.index');
+        Volt::route('orders/{order}', 'app.orders.show')->name('orders.show');
+        Route::get('orders/{order}/receipt', OrderProofController::class)->name('orders.proof');
+        Volt::route('coupons', 'app.coupons')->name('coupons');
+        Volt::route('deals', 'app.deals')->name('deals');
+
         Volt::route('customers', 'app.customers.index')->name('customers.index');
         Volt::route('customers/{customer}', 'app.customers.show')->name('customers.show');
         Route::get('customers/{customer}/statement.pdf', [PdfController::class, 'customerStatement'])->name('customers.statement');
@@ -107,10 +115,6 @@ Route::prefix('app')->name('app.')->group(function () {
             Volt::route('accounts/{account}', 'app.accounts.show')->name('accounts.show');
             Volt::route('expenses', 'app.expenses.index')->name('expenses.index');
 
-            Volt::route('orders', 'app.orders.index')->name('orders.index');
-            Volt::route('orders/{order}', 'app.orders.show')->name('orders.show');
-            Route::get('orders/{order}/receipt', OrderProofController::class)->name('orders.proof');
-            Volt::route('coupons', 'app.coupons')->name('coupons');
             Volt::route('reviews', 'app.reviews')->name('reviews');
 
             Route::redirect('reports', '/app/reports/profit-loss')->name('reports');
@@ -163,6 +167,7 @@ Route::prefix('{tenant}')->where(['tenant' => Tenant::SLUG_ROUTE_PATTERN])->midd
     Route::middleware('store.open')->name('store.')->group(function () {
         Route::get('/', [StorefrontController::class, 'home'])->name('home');
         Route::get('shop', [StorefrontController::class, 'shop'])->name('shop');
+        Route::get('deals', [StorefrontController::class, 'deals'])->name('deals');
         Route::get('category/{category:slug}', [StorefrontController::class, 'category'])->name('category');
         Route::get('product/{slug}', [StorefrontController::class, 'product'])->name('product');
         Route::post('product/{product}/reviews', [StorefrontController::class, 'review'])->name('review')->whereNumber('product')->middleware('throttle:store-review');

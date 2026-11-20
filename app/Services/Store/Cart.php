@@ -5,6 +5,7 @@ namespace App\Services\Store;
 use App\Exceptions\BusinessException;
 use App\Models\Coupon;
 use App\Models\ProductVariant;
+use App\Services\DealEngine;
 use Illuminate\Support\Collection;
 
 /**
@@ -16,6 +17,8 @@ class Cart
     public const MAX_QTY = 20;
 
     protected ?Collection $lines = null;
+
+    protected ?array $deals = null;
 
     protected function key(string $name = 'items'): string
     {
@@ -87,6 +90,7 @@ class Cart
     {
         session()->forget([$this->key(), $this->key('coupon')]);
         $this->lines = null;
+        $this->deals = null;
     }
 
     /**
@@ -141,6 +145,55 @@ class Cart
         return round_money($this->lines()->sum('total'));
     }
 
+    /* Deals -------------------------------------------------------------- */
+
+    /**
+     * Every live online deal applied to the bag, best saving first.
+     *
+     * @return array{lines: array, applied: array, saving: float}
+     */
+    public function deals(): array
+    {
+        if ($this->deals !== null) {
+            return $this->deals;
+        }
+
+        $lines = $this->lines();
+
+        if ($lines->isEmpty()) {
+            return $this->deals = ['lines' => [], 'applied' => [], 'saving' => 0.0];
+        }
+
+        $engine = app(DealEngine::class);
+
+        return $this->deals = $engine->apply($lines->map(fn ($line) => [
+            'key' => $line['variant']->id,
+            'variant_id' => $line['variant']->id,
+            'quantity' => $line['quantity'],
+            'unit_price' => $line['unit_price'],
+        ])->all(), $engine->liveDeals('online'));
+    }
+
+    /** Value of the bag after deals. */
+    public function afterDeals(): float
+    {
+        return round_money($this->subtotal() - $this->deals()['saving']);
+    }
+
+    /** Value of the pieces that are not in a deal (what a coupon can discount). */
+    public function outsideDeals(): float
+    {
+        return round_money(collect($this->deals()['lines'])->whereNull('deal_id')
+            ->sum(fn ($line) => $line['unit_price'] * $line['quantity'] - $line['discount']));
+    }
+
+    /** Products in the bag that can't be paid for on delivery. */
+    public function prepaidOnly(): Collection
+    {
+        return $this->lines()->filter(fn ($line) => ! $line['variant']->product->allow_cod)
+            ->map(fn ($line) => $line['variant']->product->name)->unique()->values();
+    }
+
     /* Coupons ------------------------------------------------------------ */
 
     public function applyCoupon(string $code): Coupon
@@ -148,9 +201,7 @@ class Cart
         $coupon = Coupon::query()->where('code', strtoupper(trim($code)))->first()
             ?? throw new BusinessException('That code is not valid. Check the spelling and try again.');
 
-        if ($problem = $coupon->problemFor($this->subtotal())) {
-            throw new BusinessException($problem);
-        }
+        $coupon->quote($this->afterDeals(), $this->outsideDeals(), 'online');
 
         session([$this->key('coupon') => $coupon->code]);
 
@@ -170,26 +221,31 @@ class Cart
     /**
      * Totals for display. The order service recomputes them when the order is placed.
      *
-     * @return array{subtotal: float, discount: float, coupon: ?Coupon, coupon_error: ?string, delivery: float, free_delivery_over: ?float, free_delivery_gap: float, tax_rate: float, tax: float, total: float}
+     * @return array{subtotal: float, deal_saving: float, deals: array, deal_tags: array<int, string>, discount: float, coupon: ?Coupon, coupon_error: ?string, delivery: float, free_delivery_over: ?float, free_delivery_gap: float, tax_rate: float, tax: float, total: float, prepaid_only: Collection}
      */
     public function summary(): array
     {
         $settings = tenant()->store();
         $subtotal = $this->subtotal();
+        $deals = $this->deals();
+        $afterDeals = $this->afterDeals();
         $coupon = null;
         $couponError = null;
         $discount = 0.0;
 
         if ($code = $this->couponCode()) {
             $coupon = Coupon::query()->where('code', $code)->first();
-            $couponError = $coupon ? $coupon->problemFor($subtotal) : 'That code is no longer valid.';
 
-            if ($couponError === null) {
-                $discount = $coupon->discountFor($subtotal);
+            try {
+                $discount = $coupon
+                    ? $coupon->quote($afterDeals, $this->outsideDeals(), 'online')
+                    : throw new BusinessException('That code is no longer valid.');
+            } catch (BusinessException $e) {
+                $couponError = $e->getMessage();
             }
         }
 
-        $value = round_money($subtotal - $discount);
+        $value = round_money($afterDeals - $discount);
         $delivery = $this->isEmpty() ? 0.0 : $settings->deliveryFeeFor($value);
         $taxRate = (float) tenant()->tax_rate;
         $tax = round_money($value * $taxRate / 100);
@@ -197,6 +253,10 @@ class Cart
 
         return [
             'subtotal' => $subtotal,
+            'deal_saving' => $deals['saving'],
+            'deals' => $deals['applied'],
+            // variant id => name of the deal (first one) its pieces are in
+            'deal_tags' => collect($deals['lines'])->whereNotNull('deal_id')->groupBy('variant_id')->map(fn ($l) => $l->first()['deal_name'])->all(),
             'discount' => $discount,
             'coupon' => $couponError === null ? $coupon : null,
             'coupon_error' => $couponError,
@@ -206,6 +266,7 @@ class Cart
             'tax_rate' => $taxRate,
             'tax' => $tax,
             'total' => round_money($value + $tax + $delivery),
+            'prepaid_only' => $this->prepaidOnly(),
         ];
     }
 
@@ -225,5 +286,6 @@ class Cart
     {
         session([$this->key() => array_filter($items, fn ($q) => $q > 0)]);
         $this->lines = null;
+        $this->deals = null;
     }
 }

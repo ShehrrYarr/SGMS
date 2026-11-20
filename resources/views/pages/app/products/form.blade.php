@@ -50,6 +50,8 @@ new #[Layout('layouts.app')] #[Title('Product')] class extends Component {
 
     public bool $is_featured = false;
 
+    public bool $allow_cod = true;
+
     public $sizeChart;
 
     public ?string $currentSizeChart = null;
@@ -61,6 +63,9 @@ new #[Layout('layouts.app')] #[Title('Product')] class extends Component {
     public array $genColors = [];
 
     public array $genSizes = [];
+
+    /** Pieces of each new colour/size kept for the shop (not sold online). */
+    public $genReserve = 0;
 
     // Editable variant rows: id => fields
     public array $variants = [];
@@ -77,6 +82,7 @@ new #[Layout('layouts.app')] #[Title('Product')] class extends Component {
             $this->compare_at_price = $product->compare_at_price !== null ? (float) $product->compare_at_price : '';
             $this->show_online = (bool) $product->show_online;
             $this->is_featured = (bool) $product->is_featured;
+            $this->allow_cod = (bool) $product->allow_cod;
             $this->currentSizeChart = $product->size_chart_url;
             $this->loadVariants();
         }
@@ -91,6 +97,7 @@ new #[Layout('layouts.app')] #[Title('Product')] class extends Component {
                 'retail_price' => (float) $v->retail_price,
                 'wholesale_price' => (float) $v->wholesale_price,
                 'alert_quantity' => $v->alert_quantity,
+                'online_reserve' => $v->online_reserve,
             ]])->all();
     }
 
@@ -109,13 +116,16 @@ new #[Layout('layouts.app')] #[Title('Product')] class extends Component {
             'compare_at_price' => ['nullable', 'numeric', 'min:0'],
             'show_online' => ['boolean'],
             'is_featured' => ['boolean'],
+            'allow_cod' => ['boolean'],
+            'genReserve' => ['nullable', 'integer', 'min:0', 'max:100000'],
             'sizeChart' => ['nullable', 'image', 'max:3072'],
             'variants.*.barcode' => ['required', 'string', 'max:64'],
             'variants.*.cost_price' => ['required', 'numeric', 'min:0'],
             'variants.*.retail_price' => ['required', 'numeric', 'min:0'],
             'variants.*.wholesale_price' => ['nullable', 'numeric', 'min:0'],
             'variants.*.alert_quantity' => ['required', 'integer', 'min:0'],
-        ]);
+            'variants.*.online_reserve' => ['required', 'integer', 'min:0', 'max:100000'],
+        ], [], ['genReserve' => 'keep for shop', 'variants.*.online_reserve' => 'keep for shop']);
 
         $path = $this->image ? $this->image->store('products/'.tenant_id(), 'public') : null;
         $chart = $this->sizeChart ? $this->sizeChart->store('size-charts/'.tenant_id(), 'public') : null;
@@ -123,6 +133,7 @@ new #[Layout('layouts.app')] #[Title('Product')] class extends Component {
             'compare_at_price' => (float) $this->compare_at_price > 0 ? round_money($this->compare_at_price) : null,
             'show_online' => $this->show_online,
             'is_featured' => $this->is_featured,
+            'allow_cod' => $this->allow_cod,
         ];
 
         try {
@@ -163,6 +174,7 @@ new #[Layout('layouts.app')] #[Title('Product')] class extends Component {
                         'retail_price' => (float) $fields['retail_price'],
                         'wholesale_price' => (float) ($fields['wholesale_price'] ?: 0),
                         'alert_quantity' => (int) $fields['alert_quantity'],
+                        'online_reserve' => (int) $fields['online_reserve'],
                     ]);
                 }
             } else {
@@ -170,12 +182,13 @@ new #[Layout('layouts.app')] #[Title('Product')] class extends Component {
                 $this->productId = $product->id;
             }
 
+            $defaults = ['cost_price' => $product->base_cost, 'retail_price' => $product->base_price, 'online_reserve' => (int) $this->genReserve];
             $created = $this->genColors || $this->genSizes
-                ? $service->generateVariants($product, $this->genColors, $this->genSizes, ['cost_price' => $product->base_cost, 'retail_price' => $product->base_price])
+                ? $service->generateVariants($product, $this->genColors, $this->genSizes, $defaults)
                 : 0;
 
             if (! $product->variants()->exists()) {
-                $service->generateVariants($product, [], [], ['cost_price' => $product->base_cost, 'retail_price' => $product->base_price]);
+                $service->generateVariants($product, [], [], $defaults);
                 $created++;
             }
         } catch (BusinessException $e) {
@@ -314,10 +327,13 @@ new #[Layout('layouts.app')] #[Title('Product')] class extends Component {
 
             @if ($variantRows->isNotEmpty())
                 <div class="card">
-                    <div class="card-header"><h6 class="card-title mb-0">Variants ({{ $variantRows->count() }})</h6></div>
+                    <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
+                        <h6 class="card-title mb-0">Variants ({{ $variantRows->count() }})</h6>
+                        <small class="text-muted"><b>Keep for shop</b>: pieces held back from the online store. With 10 in stock and 3 kept, shoppers can buy 7.</small>
+                    </div>
                     <div class="table-responsive">
                         <table class="table table-sm mb-0 table-stack align-middle">
-                            <thead class="table-light"><tr><th>Variant</th><th>Barcode</th><th>Cost</th><th>Retail</th><th>Wholesale</th><th>Alert at</th><th class="text-center">Stock</th><th></th></tr></thead>
+                            <thead class="table-light"><tr><th>Variant</th><th>Barcode</th><th>Cost</th><th>Retail</th><th>Wholesale</th><th>Alert at</th><th title="Pieces kept for the shop. The online store shows out of stock at or below this number.">Keep for shop</th><th class="text-center">Stock</th><th></th></tr></thead>
                             <tbody>
                                 @foreach ($variantRows as $v)
                                     <tr wire:key="var-{{ $v->id }}">
@@ -327,7 +343,11 @@ new #[Layout('layouts.app')] #[Title('Product')] class extends Component {
                                         <td data-label="Retail"><input wire:model="variants.{{ $v->id }}.retail_price" type="number" step="0.01" class="form-control form-control-sm" style="width: 100px"></td>
                                         <td data-label="Wholesale"><input wire:model="variants.{{ $v->id }}.wholesale_price" type="number" step="0.01" class="form-control form-control-sm" style="width: 100px"></td>
                                         <td data-label="Alert at"><input wire:model="variants.{{ $v->id }}.alert_quantity" type="number" min="0" class="form-control form-control-sm" style="width: 70px"></td>
-                                        <td data-label="Stock" class="text-md-center"><span class="badge {{ (int) $v->stock > 0 ? 'bg-success-subtle text-success' : 'bg-light text-muted' }}">{{ (int) $v->stock }}</span></td>
+                                        <td data-label="Keep for shop"><input wire:model="variants.{{ $v->id }}.online_reserve" type="number" min="0" class="form-control form-control-sm @error('variants.'.$v->id.'.online_reserve') is-invalid @enderror" style="width: 70px" title="Pieces kept for the shop; not sold online"></td>
+                                        <td data-label="Stock" class="text-md-center">
+                                            <span class="badge {{ (int) $v->stock > 0 ? 'bg-success-subtle text-success' : 'bg-light text-muted' }}">{{ (int) $v->stock }}</span>
+                                            <div class="small text-muted text-nowrap mt-1" title="Before new online orders are taken off">{{ (int) $v->stock - (int) $v->online_reserve > 0 ? ((int) $v->stock - (int) $v->online_reserve).' online' : 'Out online' }}</div>
+                                        </td>
                                         <td class="text-end td-actions" data-label="">
                                             <button type="button" class="btn btn-sm btn-light-danger" x-on:click="SGMS.confirm({ title: 'Remove this variant?' }).then(ok => ok && $wire.deleteVariant({{ $v->id }}))"><i class="ri-delete-bin-line"></i></button>
                                         </td>
@@ -409,9 +429,20 @@ new #[Layout('layouts.app')] #[Title('Product')] class extends Component {
                         <input wire:model.live="show_online" class="form-check-input" type="checkbox" id="show_online">
                         <label class="form-check-label" for="show_online">Show on the online store</label>
                     </div>
-                    <div class="form-check form-switch mb-3">
+                    <div class="form-check form-switch mb-2">
                         <input wire:model="is_featured" class="form-check-input" type="checkbox" id="is_featured">
                         <label class="form-check-label" for="is_featured">Feature at the top of listings</label>
+                    </div>
+                    <div class="form-check form-switch mb-1">
+                        <input wire:model.live="allow_cod" class="form-check-input" type="checkbox" id="allow_cod">
+                        <label class="form-check-label" for="allow_cod">Allow cash on delivery</label>
+                    </div>
+                    <div class="form-text mt-0 mb-3">
+                        @if ($allow_cod)
+                            Shoppers can pay the courier in cash.
+                        @else
+                            <span class="text-warning-emphasis">Advance payment: to order this product, shoppers transfer the money and upload the receipt at checkout.</span>
+                        @endif
                     </div>
                     <label class="form-label" for="compare_at_price">Compare-at ("was") price</label>
                     <div class="input-group">
@@ -463,6 +494,10 @@ new #[Layout('layouts.app')] #[Title('Product')] class extends Component {
                         $pending = 0;
                         foreach (($genColors ?: [0]) as $gc) { foreach (($genSizes ?: [0]) as $gs) { if (! in_array(((int) $gc).'-'.((int) $gs), $existingCombos, true)) { $pending++; } } }
                     @endphp
+                    <label class="form-label small" for="genReserve">Keep for shop (each new colour/size)</label>
+                    <input wire:model="genReserve" id="genReserve" type="number" min="0" step="1" class="form-control form-control-sm mb-1 @error('genReserve') is-invalid @enderror" style="max-width: 120px">
+                    @error('genReserve')<div class="text-danger small">{{ $message }}</div>@enderror
+                    <div class="form-text mt-0 mb-3">Pieces held back from the online store. 0 sells everything online. You can change it per colour/size later.</div>
                     <div class="small text-muted mb-2">{{ ($genColors || $genSizes) ? $pending.' new variant(s) will be created on save.' : 'Pick colours and/or sizes.' }}</div>
                     <button class="btn btn-light-primary w-100" wire:click="save" @disabled(! $genColors && ! $genSizes)><i class="ri-magic-line me-1"></i>Save & generate</button>
                 </div>

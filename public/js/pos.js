@@ -62,6 +62,17 @@ document.addEventListener('alpine:init', () => {
     result: null,
     held: [],
 
+    // Deals the cashier picked and the coupon. The server works out the
+    // savings (same engine as checkout); the till only shows them.
+    dealIds: [],
+    couponCode: '',
+    couponInput: '',
+    pricing: null,
+    pricingBusy: false,
+    dealsOpen: false,
+    _pricingSeq: 0,
+    _pricingTimer: null,
+
     init() {
       this.colorMap = Object.fromEntries((config.colors || []).map((c) => [c.id, c]));
       this.sizeMap = Object.fromEntries((config.sizes || []).map((s, i) => [s.id, { ...s, sort: i }]));
@@ -88,6 +99,7 @@ document.addEventListener('alpine:init', () => {
       } finally {
         this.loading = false;
       }
+      this.refreshPricing();
     },
 
     buildIndex() {
@@ -288,7 +300,15 @@ document.addEventListener('alpine:init', () => {
       this.customer = this.config.exchange?.customer || null;
       this.discountValue = 0;
       this.notes = '';
+      this.resetOffers();
       this.persist();
+    },
+
+    resetOffers() {
+      this.dealIds = [];
+      this.couponCode = '';
+      this.couponInput = '';
+      this.pricing = null;
     },
 
     setPriceMode(mode) {
@@ -306,17 +326,103 @@ document.addEventListener('alpine:init', () => {
     get itemCount() { return this.cart.reduce((s, l) => s + l.qty, 0); },
     get subtotal() { return round(this.cart.reduce((s, l) => s + this.lineTotal(l), 0)); },
 
+    /* Deals & coupon. Totals follow SaleService: deal savings are line
+       discounts, then the coupon and the till discount come off the bill. */
+    get appliedDeals() { return this.dealIds.length ? (this.pricing?.applied || []) : []; },
+    get dealSaving() { return this.dealIds.length ? round(this.pricing?.saving || 0) : 0; },
+    get dealOptions() { return this.pricing?.options || []; },
+    get qualifyingDeals() { return this.dealOptions.filter((d) => d.saving > 0).length; },
+    get coupon() { return this.couponCode ? (this.pricing?.coupon || null) : null; },
+    get couponError() { return this.pricing?.coupon_error || null; },
+    get couponDiscount() { return this.coupon ? round(this.coupon.discount) : 0; },
+    get afterDeals() { return round(this.subtotal - this.dealSaving); },
+
+    dealTag(line) {
+      return this.dealIds.length ? (this.pricing?.tags?.[line.id] || null) : null;
+    },
+
     get discountAmount() {
       const d = Math.max(0, Number(this.discountValue) || 0);
-      const amount = this.discountType === 'percent' ? this.subtotal * Math.min(d, 100) / 100 : d;
-      return round(Math.min(amount, this.subtotal));
+      const base = Math.max(0, round(this.afterDeals - this.couponDiscount));
+      const amount = this.discountType === 'percent' ? base * Math.min(d, 100) / 100 : d;
+      return round(Math.min(amount, base));
     },
 
     get taxAmount() {
-      return this.applyTax ? round((this.subtotal - this.discountAmount) * this.config.taxRate / 100) : 0;
+      return this.applyTax ? round((this.afterDeals - this.couponDiscount - this.discountAmount) * this.config.taxRate / 100) : 0;
     },
 
-    get total() { return round(this.subtotal - this.discountAmount + this.taxAmount); },
+    get total() { return round(this.afterDeals - this.couponDiscount - this.discountAmount + this.taxAmount); },
+
+    lineItems() {
+      return this.cart.map((l) => ({ variant_id: l.id, quantity: l.qty, unit_price: round(l.price), discount: round(l.discount) }));
+    },
+
+    schedulePricing() {
+      clearTimeout(this._pricingTimer);
+      this._pricingTimer = setTimeout(() => this.refreshPricing(), 250);
+    },
+
+    async refreshPricing() {
+      clearTimeout(this._pricingTimer);
+      if (!this.cart.length || (!this.config.dealCount && !this.dealIds.length && !this.couponCode)) {
+        this.pricing = null;
+        return;
+      }
+
+      const seq = ++this._pricingSeq;
+      this.pricingBusy = true;
+      try {
+        const res = await this.$wire.pricing({ items: this.lineItems(), deal_ids: this.dealIds, coupon_code: this.couponCode || null });
+        if (seq !== this._pricingSeq) return; // a newer request is on its way
+        if (!res.ok) { SGMS.toast('error', res.message); return; }
+        this.pricing = res;
+
+        // Deals that stopped running drop off the bill.
+        const live = new Set(res.options.map((d) => d.id));
+        const kept = this.dealIds.filter((id) => live.has(id));
+        if (kept.length !== this.dealIds.length) {
+          this.dealIds = kept;
+          SGMS.toast('warning', 'A deal on this bill has ended and was removed.');
+          this.persist();
+        }
+      } catch (e) {
+        if (seq === this._pricingSeq) SGMS.toast('error', 'Could not check deals. Please try again.');
+      } finally {
+        if (seq === this._pricingSeq) this.pricingBusy = false;
+      }
+    },
+
+    openDeals() {
+      this.dealsOpen = true;
+      this.refreshPricing();
+    },
+
+    toggleDeal(id) {
+      this.dealIds = this.dealIds.includes(id) ? this.dealIds.filter((d) => d !== id) : [...this.dealIds, id];
+      this.persist();
+    },
+
+    async applyCoupon() {
+      const code = this.couponInput.trim().toUpperCase();
+      if (!code) return;
+      this.couponCode = code;
+      await this.refreshPricing();
+      if (!this.coupon) {
+        SGMS.toast('error', this.couponError || 'That code cannot be used.');
+        this.couponCode = '';
+        this.persist();
+        return;
+      }
+      this.couponInput = '';
+      SGMS.toast('success', `${this.coupon.code} applied: ${this.coupon.label}`);
+      this.persist();
+    },
+
+    removeCoupon() {
+      this.couponCode = '';
+      this.persist();
+    },
     get exchangeCredit() { return this.config.exchange ? Math.min(this.config.exchange.credit, this.total) : 0; },
     get payable() { return round(this.total - this.exchangeCredit); },
 
@@ -369,8 +475,10 @@ document.addEventListener('alpine:init', () => {
     account(id) { return this.config.accounts.find((a) => a.id === Number(id)); },
     isCash(id) { return this.account(id)?.type === 'cash_drawer'; },
 
-    openCheckout() {
+    async openCheckout() {
       if (!this.cart.length) { SGMS.toast('info', 'Add items to the cart first'); return; }
+      if (this.dealIds.length || this.couponCode) await this.refreshPricing();
+      if (this.couponCode && !this.coupon) { SGMS.toast('error', (this.couponError || 'Check the coupon code.') + ' Remove it to continue.'); return; }
       const cash = this.config.cashAccountId || this.config.accounts[0]?.id;
       this.payments = this.payable > 0 ? [{ account: cash, amount: this.payable, ref: '' }] : [];
       this.tendered = null;
@@ -436,7 +544,9 @@ document.addEventListener('alpine:init', () => {
       this.submitting = true;
 
       const payload = {
-        items: this.cart.map((l) => ({ variant_id: l.id, quantity: l.qty, unit_price: round(l.price), discount: round(l.discount) })),
+        items: this.lineItems(),
+        deal_ids: this.dealIds,
+        coupon_code: this.couponCode || null,
         customer_id: this.customer?.id || null,
         discount: this.discountAmount,
         apply_tax: this.applyTax,
@@ -461,6 +571,7 @@ document.addEventListener('alpine:init', () => {
         this.customer = null;
         this.discountValue = 0;
         this.notes = '';
+        this.resetOffers();
         this.persist();
 
         if (this.config.autoPrint) SGMS.print(res.receipt_url);
@@ -483,7 +594,9 @@ document.addEventListener('alpine:init', () => {
       SGMS.store.set(this.config.storageKey, JSON.stringify({
         cart: this.cart, customer: this.customer, discountValue: this.discountValue,
         discountType: this.discountType, priceMode: this.priceMode,
+        dealIds: this.dealIds, couponCode: this.couponCode,
       }));
+      this.schedulePricing();
     },
 
     restore() {
@@ -495,6 +608,8 @@ document.addEventListener('alpine:init', () => {
         this.discountValue = saved.discountValue || 0;
         this.discountType = saved.discountType || 'amount';
         this.priceMode = saved.priceMode || 'retail';
+        this.dealIds = Array.isArray(saved.dealIds) ? saved.dealIds.map(Number) : [];
+        this.couponCode = saved.couponCode || '';
       } catch (e) { /* ignore corrupt storage */ }
     },
 
@@ -517,6 +632,8 @@ document.addEventListener('alpine:init', () => {
         customer: this.customer,
         discountValue: this.discountValue,
         discountType: this.discountType,
+        dealIds: this.dealIds,
+        couponCode: this.couponCode,
       });
       this.writeHeld();
       this.clearCart(false);
@@ -531,6 +648,9 @@ document.addEventListener('alpine:init', () => {
       this.customer = h.customer;
       this.discountValue = h.discountValue;
       this.discountType = h.discountType;
+      this.dealIds = h.dealIds || [];
+      this.couponCode = h.couponCode || '';
+      this.pricing = null;
       this.syncCartStock();
       this.writeHeld();
       this.persist();

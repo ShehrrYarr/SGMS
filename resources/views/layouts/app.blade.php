@@ -12,10 +12,8 @@
         'currentBranch' => $currentBranch,
     ])->render();
 
-    // New online order alerts for owners and managers.
-    if ($user->canManage()) {
-        $extra = \Livewire\Livewire::mount('store.order-bell').$extra;
-    }
+    // New online order alerts for every staff member (cashiers handle orders too).
+    $extra = \Livewire\Livewire::mount('store.order-bell').$extra;
 @endphp
 <!DOCTYPE html>
 <html @include('layouts.partials.html-attributes')>

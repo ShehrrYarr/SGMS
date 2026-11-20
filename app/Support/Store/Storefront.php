@@ -5,6 +5,7 @@ namespace App\Support\Store;
 use App\Models\Customer;
 use App\Models\Product;
 use App\Models\Tenant;
+use App\Services\DealEngine;
 use App\Services\Store\Cart;
 use App\Services\Store\StoreCatalog;
 use App\Services\Store\WishlistService;
@@ -25,6 +26,11 @@ class Storefront
     protected ?Collection $categories = null;
 
     protected ?array $paymentMethods = null;
+
+    protected ?Collection $deals = null;
+
+    /** @var array<int, array<int, \App\Models\Deal>>|null product id => deals */
+    protected ?array $dealIndex = null;
 
     public function __construct()
     {
@@ -138,6 +144,28 @@ class Storefront
     public function paymentMethods(): array
     {
         return $this->paymentMethods ??= $this->settings->paymentMethods();
+    }
+
+    /** Live online deals, parts loaded (cached for the request). */
+    public function deals(): Collection
+    {
+        return $this->deals ??= app(DealEngine::class)->liveDeals('online');
+    }
+
+    /** Live online deals a product is part of. */
+    public function dealsFor(Product $product): Collection
+    {
+        if ($this->dealIndex === null) {
+            $this->dealIndex = [];
+
+            foreach ($this->deals() as $deal) {
+                foreach ($deal->productIds() as $id) {
+                    $this->dealIndex[$id][] = $deal;
+                }
+            }
+        }
+
+        return collect($this->dealIndex[$product->id] ?? []);
     }
 
     /** @return array<int, array{0: string, 1: string, 2: string}> icon, title, text */

@@ -94,6 +94,7 @@
             @foreach ($sf->categories() as $navCategory)
                 <a href="{{ route('store.category', $navCategory->slug) }}">{{ $navCategory->name }}</a>
             @endforeach
+            @if ($sf->deals()->isNotEmpty())<a href="{{ route('store.deals') }}">Deals</a>@endif
             <a href="{{ route('store.shop', ['sale' => 1]) }}">Sale</a>
             <hr>
             <a href="{{ route('store.wishlist') }}"><x-store.icon name="heart" /> Wishlist</a>

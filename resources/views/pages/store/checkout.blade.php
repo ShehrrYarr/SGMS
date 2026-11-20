@@ -50,14 +50,23 @@ new #[Layout('layouts.store')] #[Title('Checkout')] class extends Component {
             $this->address = (string) $customer->address;
         }
 
-        $methods = tenant()->store()->paymentMethods();
+        $methods = $this->methods($cart);
         $this->payment_method = (string) array_key_first($methods);
         $this->payment_account_id = $methods[$this->payment_method]['accounts']->first()?->id ?? null;
     }
 
+    /** The shop's payment methods; no cash on delivery when an item needs advance payment. */
+    protected function methods(Cart $cart): array
+    {
+        $methods = tenant()->store()->paymentMethods();
+
+        return $cart->prepaidOnly()->isNotEmpty() ? array_diff_key($methods, ['cod' => 1]) : $methods;
+    }
+
     public function updatedPaymentMethod(string $method): void
     {
-        $this->payment_account_id = tenant()->store()->paymentMethods()[$method]['accounts']->first()?->id ?? null;
+        $methods = $this->methods(app(Cart::class));
+        $this->payment_account_id = isset($methods[$method]) ? $methods[$method]['accounts']->first()?->id : null;
         $this->resetValidation(['payment_account_id', 'proof']);
     }
 
@@ -94,10 +103,11 @@ new #[Layout('layouts.store')] #[Title('Checkout')] class extends Component {
             'payment_method' => ['required', 'string'],
             'payment_account_id' => ['nullable', 'integer'],
             'payment_reference' => ['nullable', 'string', 'max:100'],
-            'proof' => ['nullable', 'file', 'mimes:jpg,jpeg,png,webp,pdf', 'max:4096'],
+            'proof' => [$this->payment_method !== 'cod' ? 'required' : 'nullable', 'file', 'mimes:jpg,jpeg,png,webp,pdf', 'max:4096'],
             'password' => $guest && $this->create_account ? ['required', 'string', 'min:8', 'max:100'] : ['nullable'],
         ], [
             'phone.regex' => 'Enter a valid mobile number, e.g. 0300 1234567.',
+            'proof.required' => 'Upload the payment receipt (a screenshot or photo of the transfer) to place your order.',
             'address.required' => 'Enter the street address for delivery.',
         ]);
 
@@ -125,7 +135,7 @@ new #[Layout('layouts.store')] #[Title('Checkout')] class extends Component {
         return [
             'lines' => $cart->lines(),
             'summary' => $cart->summary(),
-            'methods' => tenant()->store()->paymentMethods(),
+            'methods' => $this->methods($cart),
             'sf' => storefront(),
         ];
     }
@@ -195,6 +205,9 @@ new #[Layout('layouts.store')] #[Title('Checkout')] class extends Component {
 
             <section class="sf-card-box sf-step">
                 <h2 class="sf-step__title">Payment</h2>
+                @if ($summary['prepaid_only']->isNotEmpty())
+                    <div class="sf-notice" role="note"><x-store.icon name="info" /> <span>Cash on delivery is not available for {{ $summary['prepaid_only']->implode(', ') }}. Transfer the total and upload the receipt to place your order.</span></div>
+                @endif
                 @if (! $methods)
                     <p class="sf-error">This shop has not set up a payment method yet. Please contact the shop.</p>
                 @endif
@@ -228,8 +241,8 @@ new #[Layout('layouts.store')] #[Title('Checkout')] class extends Component {
                         <label class="sf-upload">
                             <x-store.icon name="upload" />
                             <span>
-                                @if ($proof) {{ $proof->getClientOriginalName() }} @else Upload receipt now (optional) @endif
-                                <small>You can also upload it after placing the order.</small>
+                                @if ($proof) {{ $proof->getClientOriginalName() }} @else Upload the payment receipt @endif
+                                <small>{{ $proof ? 'Tap to choose a different file.' : 'Required. A screenshot or photo of the transfer (JPG, PNG or PDF).' }}</small>
                             </span>
                             <input type="file" wire:model="proof" accept="image/*,application/pdf">
                         </label>
@@ -274,6 +287,7 @@ new #[Layout('layouts.store')] #[Title('Checkout')] class extends Component {
                             <div class="sf-line__body">
                                 <span class="sf-line__title">{{ $line['variant']->product->name }}</span>
                                 <span class="sf-line__variant">{{ $line['variant']->variant_name }}</span>
+                                @if ($tag = $summary['deal_tags'][$line['variant']->id] ?? null)<span class="sf-line__deal"><x-store.icon name="tag" /> {{ $tag }}</span>@endif
                             </div>
                             <span class="sf-line__price">{{ $sf->price($line['total']) }}</span>
                         </li>
@@ -296,6 +310,9 @@ new #[Layout('layouts.store')] #[Title('Checkout')] class extends Component {
 
                 <dl class="sf-totals">
                     <div><dt>Subtotal</dt><dd>{{ $sf->price($summary['subtotal']) }}</dd></div>
+                    @foreach ($summary['deals'] as $deal)
+                        <div class="sf-totals__save"><dt>{{ $deal['name'] }}@if ($deal['times'] > 1) ×{{ $deal['times'] }}@endif</dt><dd>-{{ $sf->price($deal['saving']) }}</dd></div>
+                    @endforeach
                     @if ($summary['discount'] > 0)<div class="sf-totals__save"><dt>Discount</dt><dd>-{{ $sf->price($summary['discount']) }}</dd></div>@endif
                     <div><dt>Delivery</dt><dd>{{ $summary['delivery'] > 0 ? $sf->price($summary['delivery']) : 'Free' }}</dd></div>
                     @if ($summary['tax'] > 0)<div><dt>Tax</dt><dd>{{ $sf->price($summary['tax']) }}</dd></div>@endif

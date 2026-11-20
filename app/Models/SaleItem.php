@@ -13,7 +13,7 @@ class SaleItem extends Model
 
     protected $fillable = [
         'tenant_id', 'sale_id', 'product_variant_id', 'quantity', 'unit_price',
-        'cost_price', 'discount', 'total_price', 'returned_quantity',
+        'cost_price', 'discount', 'total_price', 'returned_quantity', 'deal_id', 'deal_group', 'deal_name',
     ];
 
     protected function casts(): array
@@ -23,6 +23,7 @@ class SaleItem extends Model
             'cost_price' => 'decimal:2',
             'discount' => 'decimal:2',
             'total_price' => 'decimal:2',
+            'deal_group' => 'integer',
         ];
     }
 

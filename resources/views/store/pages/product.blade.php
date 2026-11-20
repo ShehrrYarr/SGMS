@@ -107,6 +107,19 @@
                 @if ($was > $min)<s class="sf-price__was" x-show="@js($was) > price">{{ $sf->price($was) }}</s>@endif
             </p>
 
+            @if (($productDeals = $sf->dealsFor($product))->isNotEmpty())
+                <ul class="sf-dealbox" aria-label="Deals on this product">
+                    @foreach ($productDeals as $deal)
+                        <li>
+                            <x-store.icon name="tag" />
+                            <span><b>{{ $deal->offer }}</b> {{ $deal->name !== $deal->offer ? '· '.$deal->name : '' }}
+                                <small>Applied in your bag automatically.</small></span>
+                            <a href="{{ route('store.deals') }}#deal-{{ $deal->id }}" class="sf-link">See the deal</a>
+                        </li>
+                    @endforeach
+                </ul>
+            @endif
+
             <form action="{{ route('store.cart.add') }}" method="post" class="sf-buyform" @submit.prevent="add($el)">
                 @csrf
                 <input type="hidden" name="variant_id" :value="variant ? variant.id : ''">
@@ -183,7 +196,11 @@
                         @if ($note = $settings->get('delivery_note'))<br><small>{{ $note }}</small>@endif
                     </span>
                 </li>
-                @if (isset($sf->paymentMethods()['cod']))<li><x-store.icon name="cash" /><span>Cash on delivery available</span></li>@endif
+                @if (! $product->allow_cod)
+                    <li class="sf-trust__prepay"><x-store.icon name="bank" /><span><b>Advance payment only.</b> Transfer the amount and upload the receipt at checkout; cash on delivery is not available for this item.</span></li>
+                @elseif (isset($sf->paymentMethods()['cod']))
+                    <li><x-store.icon name="cash" /><span>Cash on delivery available</span></li>
+                @endif
                 <li><x-store.icon name="return" /><span>Easy exchange in store or by courier</span></li>
             </ul>
 

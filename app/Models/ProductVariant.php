@@ -17,7 +17,7 @@ class ProductVariant extends Model
 
     protected $fillable = [
         'tenant_id', 'product_id', 'color_id', 'size_id', 'sku', 'barcode',
-        'cost_price', 'retail_price', 'wholesale_price', 'alert_quantity',
+        'cost_price', 'retail_price', 'wholesale_price', 'alert_quantity', 'online_reserve',
     ];
 
     protected function casts(): array
@@ -27,6 +27,7 @@ class ProductVariant extends Model
             'retail_price' => 'decimal:2',
             'wholesale_price' => 'decimal:2',
             'alert_quantity' => 'integer',
+            'online_reserve' => 'integer',
         ];
     }
 
@@ -94,12 +95,19 @@ class ProductVariant extends Model
         return $query->selectRaw('('.self::onlineStockSql().') as available');
     }
 
-    /** SQL for online availability of the outer `product_variants` row. */
+    /**
+     * SQL for online availability of the outer `product_variants` row: stock
+     * in every branch, minus pieces reserved by new online orders, minus the
+     * pieces the shop keeps for walk-in customers (`online_reserve`).
+     */
     public static function onlineStockSql(string $variantColumn = 'product_variants.id'): string
     {
+        $table = \Illuminate\Support\Str::beforeLast($variantColumn, '.');
+
         return "(SELECT COALESCE(SUM(GREATEST(inv.quantity, 0)), 0) FROM inventories inv WHERE inv.product_variant_id = {$variantColumn})
             - (SELECT COALESCE(SUM(oi.quantity), 0) FROM order_items oi JOIN orders o ON o.id = oi.order_id
-               WHERE oi.product_variant_id = {$variantColumn} AND o.status = 'pending')";
+               WHERE oi.product_variant_id = {$variantColumn} AND o.status = 'pending')
+            - CAST({$table}.online_reserve AS SIGNED)";
     }
 
     public function scopeSearch(Builder $query, ?string $term): Builder

@@ -30,6 +30,7 @@
                         @if ($variant->color && $variant->size) <br> @endif
                         @if ($variant->size)Size: {{ $variant->size->code }}@endif
                     </p>
+                    @if ($tag = $summary['deal_tags'][$variant->id] ?? null)<p class="sf-line__deal"><x-store.icon name="tag" /> {{ $tag }}</p>@endif
                     <div class="sf-line__row">
                         <form action="{{ route('store.cart.update', $variant->id) }}" method="post" data-bag class="sf-qty sf-qty--sm">
                             @csrf @method('PATCH')
@@ -58,6 +59,9 @@
     <div class="sf-drawer__foot">
         <dl class="sf-totals">
             <div><dt>Subtotal</dt><dd>{{ $sf->price($summary['subtotal']) }}</dd></div>
+            @foreach ($summary['deals'] as $deal)
+                <div class="sf-totals__save"><dt>{{ $deal['name'] }}@if ($deal['times'] > 1) ×{{ $deal['times'] }}@endif</dt><dd>-{{ $sf->price($deal['saving']) }}</dd></div>
+            @endforeach
             @if ($summary['discount'] > 0)
                 <div class="sf-totals__save"><dt>Discount ({{ $summary['coupon']->code }})</dt><dd>-{{ $sf->price($summary['discount']) }}</dd></div>
             @endif

@@ -84,6 +84,7 @@
                             <div class="sf-line__body">
                                 <span class="sf-line__title">{{ $item->product_name }}</span>
                                 <p class="sf-line__variant">{{ $item->variant_name }}, qty {{ $item->quantity }}</p>
+                                @if ($item->deal_name)<p class="sf-line__deal"><x-store.icon name="tag" /> {{ $item->deal_name }}</p>@endif
                             </div>
                             <span class="sf-line__price">{{ $sf->price($item->total) }}</span>
                         </li>
@@ -97,6 +98,7 @@
                 <h2>Summary</h2>
                 <dl class="sf-totals">
                     <div><dt>Subtotal</dt><dd>{{ $sf->price($order->subtotal) }}</dd></div>
+                    @if ((float) $order->deal_discount > 0)<div class="sf-totals__save"><dt>Deals</dt><dd>-{{ $sf->price($order->deal_discount) }}</dd></div>@endif
                     @if ((float) $order->discount > 0)<div class="sf-totals__save"><dt>Discount{{ $order->coupon_code ? ' ('.$order->coupon_code.')' : '' }}</dt><dd>-{{ $sf->price($order->discount) }}</dd></div>@endif
                     <div><dt>Delivery</dt><dd>{{ (float) $order->shipping_fee > 0 ? $sf->price($order->shipping_fee) : 'Free' }}</dd></div>
                     @if ((float) $order->tax > 0)<div><dt>Tax</dt><dd>{{ $sf->price($order->tax) }}</dd></div>@endif

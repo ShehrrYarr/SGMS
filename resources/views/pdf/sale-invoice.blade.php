@@ -26,7 +26,7 @@
             @foreach ($sale->items as $i => $item)
                 <tr>
                     <td>{{ $i + 1 }}</td>
-                    <td>{{ $item->variant->product->name }}<div class="muted small">{{ $item->variant->sku }}</div></td>
+                    <td>{{ $item->variant->product->name }}<div class="muted small">{{ $item->variant->sku }}@if ($item->deal_name) · Deal: {{ $item->deal_name }}@endif</div></td>
                     <td>{{ $item->variant->variant_name }}</td>
                     <td class="right">{{ $item->quantity }}@if ($item->returned_quantity)<div class="muted small">{{ $item->returned_quantity }} returned</div>@endif</td>
                     <td class="right">{{ number_format($item->unit_price, 2) }}</td>
@@ -59,7 +59,8 @@
             <td style="vertical-align:top; padding-left:16px">
                 <table class="summary box">
                     <tr><td class="muted">Subtotal</td><td class="right">{{ money($sale->subtotal) }}</td></tr>
-                    @if ((float) $sale->discount)<tr><td class="muted">Discount</td><td class="right">-{{ money($sale->discount) }}</td></tr>@endif
+                    @if ((float) $sale->coupon_discount)<tr><td class="muted">Coupon {{ $sale->coupon_code }}</td><td class="right">-{{ money($sale->coupon_discount) }}</td></tr>@endif
+                    @if (round((float) $sale->discount - (float) $sale->coupon_discount, 2) > 0)<tr><td class="muted">Discount</td><td class="right">-{{ money((float) $sale->discount - (float) $sale->coupon_discount) }}</td></tr>@endif
                     @if ((float) $sale->tax)<tr><td class="muted">Tax</td><td class="right">{{ money($sale->tax) }}</td></tr>@endif
                     <tr class="grand"><td>Total</td><td class="right">{{ money($sale->total_amount) }}</td></tr>
                     <tr><td class="muted">Paid</td><td class="right">{{ money($sale->paid_amount) }}</td></tr>

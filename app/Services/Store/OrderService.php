@@ -8,6 +8,7 @@ use App\Models\Customer;
 use App\Models\Order;
 use App\Models\PaymentAccount;
 use App\Models\ProductVariant;
+use App\Services\DealEngine;
 use App\Services\DocumentNumber;
 use App\Services\SaleReturnService;
 use App\Services\SaleService;
@@ -32,6 +33,7 @@ class OrderService
         protected Cart $cart,
         protected SaleService $sales,
         protected SaleReturnService $returns,
+        protected DealEngine $deals,
     ) {}
 
     /**
@@ -55,11 +57,19 @@ class OrderService
 
         $accountId = null;
 
+        if ($method === 'cod' && ($prepaid = $this->cart->prepaidOnly())->isNotEmpty()) {
+            throw new BusinessException('Cash on delivery is not available for '.$prepaid->implode(', ').'. Pay in advance by transfer and upload the receipt.');
+        }
+
         if ($method !== 'cod') {
             $accountId = (int) ($data['payment_account_id'] ?? 0);
 
             if (! $methods[$method]['accounts']->contains('id', $accountId)) {
                 throw new BusinessException('Choose the account you paid into.');
+            }
+
+            if (! $proof) {
+                throw new BusinessException('Upload the payment receipt (a screenshot or photo of the transfer) to place your order.');
             }
         }
 
@@ -75,7 +85,7 @@ class OrderService
                     ->whereIn('product_variants.id', array_keys($quantities))->get()->keyBy('id');
 
                 $subtotal = 0.0;
-                $items = [];
+                $lines = [];
 
                 foreach ($quantities as $variantId => $quantity) {
                     $variant = $variants->get($variantId) ?? throw new BusinessException('An item in your bag is no longer available.');
@@ -88,22 +98,38 @@ class OrderService
                     }
 
                     $price = round_money($variant->retail_price);
-                    $items[] = [
-                        'product_variant_id' => $variant->id,
-                        'product_name' => $variant->product->name,
-                        'variant_name' => $variant->variant_name,
-                        'quantity' => $quantity,
-                        'unit_price' => $price,
-                        'total' => round_money($price * $quantity),
-                    ];
+                    $lines[] = ['key' => $variant->id, 'variant_id' => $variant->id, 'quantity' => $quantity, 'unit_price' => $price];
                     $subtotal += $price * $quantity;
                 }
 
+                // Live online deals, on live prices. Lines in a deal are stored split
+                // by deal group so the invoice (and any return) keeps them together.
+                $priced = $this->deals->apply($lines, $this->deals->liveDeals('online'));
+                $items = array_map(function (array $line) use ($variants) {
+                    $variant = $variants->get($line['variant_id']);
+
+                    return [
+                        'product_variant_id' => $variant->id,
+                        'product_name' => $variant->product->name,
+                        'variant_name' => $variant->variant_name,
+                        'quantity' => $line['quantity'],
+                        'unit_price' => $line['unit_price'],
+                        'discount' => $line['discount'],
+                        'total' => round_money($line['unit_price'] * $line['quantity'] - $line['discount']),
+                        'deal_id' => $line['deal_id'],
+                        'deal_group' => $line['deal_group'],
+                        'deal_name' => $line['deal_name'],
+                    ];
+                }, $priced['lines']);
+
                 $subtotal = round_money($subtotal);
-                [$coupon, $discount] = $this->lockCoupon($subtotal);
+                $dealSaving = $priced['saving'];
+                $afterDeals = round_money($subtotal - $dealSaving);
+                $outside = round_money(collect($items)->whereNull('deal_id')->sum('total'));
+                [$coupon, $discount] = $this->lockCoupon($afterDeals, $outside);
 
                 $settings = tenant()->store();
-                $value = round_money($subtotal - $discount);
+                $value = round_money($afterDeals - $discount);
                 $taxRate = (float) tenant()->tax_rate;
                 $tax = round_money($value * $taxRate / 100);
                 $delivery = $settings->deliveryFeeFor($value);
@@ -126,6 +152,7 @@ class OrderService
                     'city' => trim($data['city']),
                     'notes' => $data['notes'] ?? null,
                     'subtotal' => $subtotal,
+                    'deal_discount' => $dealSaving,
                     'discount' => $discount,
                     'coupon_id' => $coupon?->id,
                     'coupon_code' => $coupon?->code,
@@ -200,13 +227,17 @@ class OrderService
                 'sale_date' => now(),
                 'channel' => 'online',
                 'notes' => 'Online order '.$order->order_number,
-                'discount' => (float) $order->discount,
+                'coupon' => (float) $order->discount > 0 ? ['id' => $order->coupon_id, 'code' => $order->coupon_code, 'discount' => (float) $order->discount] : null,
                 'tax_rate' => (float) $order->tax_rate,
                 'shipping_fee' => (float) $order->shipping_fee,
                 'items' => $order->items->map(fn ($item) => [
                     'variant_id' => $item->product_variant_id,
                     'quantity' => $item->quantity,
                     'unit_price' => (float) $item->unit_price,
+                    'discount' => (float) $item->discount,
+                    'deal_id' => $item->deal_id,
+                    'deal_group' => $item->deal_group,
+                    'deal_name' => $item->deal_name,
                 ])->all(),
                 'payments' => $paid ? [[
                     'payment_account_id' => $order->payment_account_id,
@@ -236,6 +267,7 @@ class OrderService
     {
         return DB::transaction(function () use ($order) {
             $order = Order::query()->lockForUpdate()->findOrFail($order->id);
+            $this->ensureBranch($order);
 
             if (! $order->isPrepaid() || ! $order->payment_account_id) {
                 throw new BusinessException('Cash on delivery is collected when the order is delivered.');
@@ -257,6 +289,8 @@ class OrderService
 
     public function ship(Order $order, ?string $courier, ?string $tracking): Order
     {
+        $this->ensureBranch($order);
+
         if ($order->status !== 'confirmed') {
             throw new BusinessException('Confirm the order before marking it shipped.');
         }
@@ -277,6 +311,7 @@ class OrderService
     {
         return DB::transaction(function () use ($order, $collectInto) {
             $order = Order::query()->lockForUpdate()->with('sale')->findOrFail($order->id);
+            $this->ensureBranch($order);
 
             if (! in_array($order->status, ['confirmed', 'shipped'], true)) {
                 throw new BusinessException('Only confirmed or shipped orders can be marked delivered.');
@@ -309,6 +344,7 @@ class OrderService
     {
         return DB::transaction(function () use ($order, $reason, $refundAccountId) {
             $order = Order::query()->lockForUpdate()->with('sale.items')->findOrFail($order->id);
+            $this->ensureBranch($order);
 
             if (! $order->isOpen()) {
                 throw new BusinessException($order->status === 'delivered'
@@ -356,8 +392,23 @@ class OrderService
 
     /* ------------------------------------------------------------------ */
 
-    /** @return array{0: ?Coupon, 1: float} */
-    protected function lockCoupon(float $subtotal): array
+    /**
+     * Once confirmed, an order belongs to the branch that ships it: only staff
+     * of that branch (or the owner) can move it on, take payments or refund.
+     */
+    protected function ensureBranch(Order $order): void
+    {
+        if ($order->branch_id && tenancy()->user() && ! tenancy()->canAccessBranch($order->branch_id)) {
+            throw new BusinessException("Order {$order->order_number} ships from another branch. Only that branch or the owner can update it.");
+        }
+    }
+
+    /**
+     * @param  float  $afterDeals  bag value after deals (minimum spend is checked on it)
+     * @param  float  $outside  value of the pieces not in a deal (the coupon discounts these)
+     * @return array{0: ?Coupon, 1: float}
+     */
+    protected function lockCoupon(float $afterDeals, float $outside): array
     {
         $code = $this->cart->couponCode();
 
@@ -367,13 +418,17 @@ class OrderService
 
         $coupon = Coupon::query()->where('code', $code)->lockForUpdate()->first();
 
-        if (! $coupon || ($problem = $coupon->problemFor($subtotal))) {
+        try {
+            $discount = $coupon
+                ? $coupon->quote($afterDeals, $outside, 'online')
+                : throw new BusinessException('It is no longer valid.');
+        } catch (BusinessException $e) {
             $this->cart->removeCoupon();
 
-            throw new BusinessException('Your discount code was removed: '.lcfirst($problem ?? 'it is no longer valid.').' Review your total and place the order again.');
+            throw new BusinessException('Your discount code was removed: '.lcfirst($e->getMessage()).' Review your total and place the order again.');
         }
 
-        return [$coupon, $coupon->discountFor($subtotal)];
+        return [$coupon, $discount];
     }
 
     /**

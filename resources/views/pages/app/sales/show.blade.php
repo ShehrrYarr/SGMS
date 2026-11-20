@@ -70,6 +70,7 @@ new #[Layout('layouts.app')] #[Title('Invoice')] class extends Component {
                                             <div>
                                                 <div class="fw-semibold">{{ $item->variant->product->name }}</div>
                                                 <small class="text-muted">{{ $item->variant->variant_name }} · {{ $item->variant->sku }}</small>
+                                                @if ($item->deal_name)<div><span class="badge bg-success-subtle text-success"><i class="ri-price-tag-3-line me-1"></i>{{ $item->deal_name }}</span></div>@endif
                                             </div>
                                         </div>
                                     </td>
@@ -118,7 +119,8 @@ new #[Layout('layouts.app')] #[Title('Invoice')] class extends Component {
             <div class="card mb-3">
                 <div class="card-body">
                     <div class="d-flex justify-content-between py-1"><span class="text-muted">Subtotal</span><span class="tabular-nums">{{ money($sale->subtotal) }}</span></div>
-                    @if ((float) $sale->discount)<div class="d-flex justify-content-between py-1"><span class="text-muted">Discount</span><span class="tabular-nums text-danger">-{{ money($sale->discount) }}</span></div>@endif
+                    @if ((float) $sale->coupon_discount)<div class="d-flex justify-content-between py-1"><span class="text-muted">Coupon <span class="font-monospace">{{ $sale->coupon_code }}</span></span><span class="tabular-nums text-danger">-{{ money($sale->coupon_discount) }}</span></div>@endif
+                    @if (round((float) $sale->discount - (float) $sale->coupon_discount, 2) > 0)<div class="d-flex justify-content-between py-1"><span class="text-muted">Discount</span><span class="tabular-nums text-danger">-{{ money((float) $sale->discount - (float) $sale->coupon_discount) }}</span></div>@endif
                     @if ((float) $sale->tax)<div class="d-flex justify-content-between py-1"><span class="text-muted">Tax</span><span class="tabular-nums">{{ money($sale->tax) }}</span></div>@endif
                     <div class="d-flex justify-content-between py-2 border-top mt-1 fs-5 fw-bold"><span>Total</span><span class="tabular-nums">{{ money($sale->total_amount) }}</span></div>
                     <div class="d-flex justify-content-between py-1"><span class="text-muted">Paid</span><span class="tabular-nums text-success">{{ money($sale->paid_amount) }}</span></div>

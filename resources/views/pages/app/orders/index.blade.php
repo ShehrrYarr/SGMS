@@ -28,11 +28,12 @@ new #[Layout('layouts.app')] #[Title('Online Orders')] class extends Component {
 
     public function with(): array
     {
-        $counts = Order::query()->selectRaw('status, COUNT(*) c')->groupBy('status')->pluck('c', 'status');
-        $awaiting = Order::query()->where('payment_status', 'awaiting')->where('status', '!=', 'cancelled')->count();
+        $counts = Order::query()->visibleToStaff()->selectRaw('status, COUNT(*) c')->groupBy('status')->pluck('c', 'status');
+        $awaiting = Order::query()->visibleToStaff()->where('payment_status', 'awaiting')->where('status', '!=', 'cancelled')->count();
 
         return [
             'orders' => Order::query()
+                ->visibleToStaff()
                 ->status($this->status ?: null)
                 ->search($this->search)
                 ->when($this->payment === 'awaiting', fn ($q) => $q->where('payment_status', 'awaiting'))

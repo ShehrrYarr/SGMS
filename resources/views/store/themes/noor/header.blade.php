@@ -19,6 +19,7 @@
         @foreach ($sf->categories() as $cat)
             <a href="{{ route('store.category', $cat->slug) }}" @class(['is-on' => request()->route('category')?->id === $cat->id])>{{ $cat->name }}</a>
         @endforeach
+        @if ($sf->deals()->isNotEmpty())<a href="{{ route('store.deals') }}">Deals</a>@endif
         <a href="{{ route('store.shop', ['sale' => 1]) }}" class="nr-nav__sale">Sale</a>
     </nav>
 </header>

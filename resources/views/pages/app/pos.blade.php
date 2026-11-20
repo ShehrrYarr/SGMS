@@ -2,11 +2,13 @@
 
 use App\Exceptions\BusinessException;
 use App\Models\Branch;
+use App\Models\Coupon;
 use App\Models\Customer;
 use App\Models\PaymentAccount;
 use App\Models\Product;
 use App\Models\ProductVariant;
 use App\Models\SaleReturn;
+use App\Services\DealEngine;
 use App\Services\SaleService;
 use App\Support\Catalog;
 use Illuminate\Support\Facades\Validator;
@@ -105,8 +107,87 @@ new #[Layout('layouts.pos')] #[Title('POS Terminal')] class extends Component {
         return ['ok' => true, 'customer' => $this->customerPayload($customer)];
     }
 
+    /**
+     * Deals and coupon for the current cart: what the deals the cashier
+     * picked save, what every live POS deal would save on its own (for the
+     * deal picker), and the coupon discount. The till shows these numbers;
+     * checkout works them out again.
+     */
     #[Renderless]
-    public function checkout(array $payload, SaleService $sales): array
+    public function pricing(array $payload, DealEngine $engine): array
+    {
+        $validator = Validator::make($payload, [
+            'items' => ['array', 'max:300'],
+            'items.*.variant_id' => ['required', 'integer'],
+            'items.*.quantity' => ['required', 'integer', 'min:1', 'max:100000'],
+            'items.*.unit_price' => ['required', 'numeric', 'min:0'],
+            'items.*.discount' => ['nullable', 'numeric', 'min:0'],
+            'deal_ids' => ['array', 'max:20'],
+            'deal_ids.*' => ['integer'],
+            'coupon_code' => ['nullable', 'string', 'max:40'],
+        ]);
+
+        if ($validator->fails()) {
+            return ['ok' => false, 'message' => $validator->errors()->first()];
+        }
+
+        $lines = $this->dealLines($payload['items'] ?? []);
+        $live = $engine->liveDeals('pos');
+        $chosen = $live->whereIn('id', array_map('intval', $payload['deal_ids'] ?? []));
+        $priced = $engine->apply($lines, $chosen);
+        $preview = $engine->preview($lines, $live);
+
+        $subtotal = round_money(collect($lines)->sum(fn ($l) => $l['unit_price'] * $l['quantity'] - $l['discount']));
+        $afterDeals = round_money($subtotal - $priced['saving']);
+        $outside = round_money(collect($priced['lines'])->whereNull('deal_id')->sum(fn ($l) => $l['unit_price'] * $l['quantity'] - $l['discount']));
+        $coupon = null;
+        $couponError = null;
+        $code = strtoupper(trim((string) ($payload['coupon_code'] ?? '')));
+
+        if ($code !== '') {
+            $found = Coupon::query()->where('code', $code)->first();
+
+            try {
+                $discount = $found ? $found->quote($afterDeals, $outside, 'pos') : throw new BusinessException("Coupon {$code} does not exist.");
+                $coupon = ['code' => $found->code, 'label' => $found->label, 'discount' => $discount];
+            } catch (BusinessException $e) {
+                $couponError = $e->getMessage();
+            }
+        }
+
+        return [
+            'ok' => true,
+            'saving' => $priced['saving'],
+            'applied' => $priced['applied'],
+            // variant id => name of the deal its pieces went into
+            'tags' => collect($priced['lines'])->whereNotNull('deal_id')->groupBy('key')->map(fn ($l) => $l->first()['deal_name']),
+            'options' => $live->map(fn ($deal) => [
+                'id' => $deal->id,
+                'name' => $deal->name,
+                'offer' => $deal->offer,
+                'saving' => $preview[$deal->id]['saving'] ?? 0,
+                'times' => $preview[$deal->id]['times'] ?? 0,
+            ])->sortByDesc('saving')->values(),
+            'coupon' => $coupon,
+            'coupon_error' => $couponError,
+        ];
+    }
+
+    /** POS cart lines for the deal engine. Lines with their own discount stay out of deals. */
+    protected function dealLines(array $items): array
+    {
+        return array_values(array_map(fn ($item) => [
+            'key' => (int) $item['variant_id'],
+            'variant_id' => (int) $item['variant_id'],
+            'quantity' => (int) $item['quantity'],
+            'unit_price' => round_money($item['unit_price']),
+            'discount' => round_money($item['discount'] ?? 0),
+            'eligible' => round_money($item['discount'] ?? 0) <= 0,
+        ], $items));
+    }
+
+    #[Renderless]
+    public function checkout(array $payload, SaleService $sales, DealEngine $engine): array
     {
         $user = auth('web')->user();
 
@@ -116,6 +197,9 @@ new #[Layout('layouts.pos')] #[Title('POS Terminal')] class extends Component {
             'items.*.quantity' => ['required', 'integer', 'min:1', 'max:100000'],
             'items.*.unit_price' => ['required', 'numeric', 'min:0'],
             'items.*.discount' => ['nullable', 'numeric', 'min:0'],
+            'deal_ids' => ['array', 'max:20'],
+            'deal_ids.*' => ['integer'],
+            'coupon_code' => ['nullable', 'string', 'max:40'],
             'customer_id' => ['nullable', 'integer'],
             'discount' => ['nullable', 'numeric', 'min:0'],
             'apply_tax' => ['boolean'],
@@ -152,11 +236,23 @@ new #[Layout('layouts.pos')] #[Title('POS Terminal')] class extends Component {
             }
         }
 
+        // Deals the cashier picked, worked out again here. A deal that ended
+        // since it was picked stops the sale so the till can show the new total.
+        $wanted = array_unique(array_map('intval', $payload['deal_ids'] ?? []));
+        $deals = $engine->liveDeals('pos')->whereIn('id', $wanted);
+
+        if ($deals->count() !== count($wanted)) {
+            return ['ok' => false, 'message' => 'A deal on this bill has ended or was switched off. Open Deals to update the bill.'];
+        }
+
+        $items = $wanted ? $engine->apply($this->dealLines($payload['items']), $deals)['lines'] : $payload['items'];
+
         try {
             $sale = $sales->create([
                 'branch_id' => $this->branchId,
                 'customer_id' => $payload['customer_id'] ?? null,
-                'items' => $payload['items'],
+                'items' => $items,
+                'coupon_code' => $payload['coupon_code'] ?? null,
                 'discount' => $payload['discount'] ?? 0,
                 'tax_rate' => ! empty($payload['apply_tax']) ? (float) tenant()->tax_rate : 0,
                 'payments' => $payload['payments'] ?? [],
@@ -239,6 +335,8 @@ new #[Layout('layouts.pos')] #[Title('POS Terminal')] class extends Component {
                 'storageKey' => 'sgms-pos-'.$tenant->id.'-'.$this->branchId,
                 'canEditPrice' => $user->canManage(),
                 'autoPrint' => (bool) $tenant->setting('auto_print', true),
+                'dealCount' => \App\Models\Deal::query()->live()->on('pos')->count(),
+                'hasCoupons' => Coupon::query()->where('is_active', true)->whereIn('channel', ['both', 'pos'])->exists(),
                 'categories' => Catalog::categories(),
                 'colors' => Catalog::colors(),
                 'sizes' => Catalog::sizes(),
@@ -440,6 +538,12 @@ new #[Layout('layouts.pos')] #[Title('POS Terminal')] class extends Component {
                                 <button type="button" class="btn btn-sm p-0 text-danger" x-on:click="remove(line)" title="Remove"><i class="ri-delete-bin-6-line"></i></button>
                             </div>
                             <small class="text-muted d-block" x-text="line.variant + ' · ' + line.sku"></small>
+                            <template x-if="dealTag(line)">
+                                <span class="badge bg-success-subtle text-success mt-1"><i class="ri-price-tag-3-line me-1"></i><span x-text="dealTag(line)"></span></span>
+                            </template>
+                            <template x-if="dealIds.length && Number(line.discount) > 0">
+                                <small class="text-muted d-block">Has its own discount, so it is not counted in deals</small>
+                            </template>
                             <div class="d-flex align-items-center gap-2 mt-2 flex-wrap">
                                 <div class="qty-stepper">
                                     <button type="button" x-on:click="dec(line)"><i class="ri-subtract-line"></i></button>
@@ -474,6 +578,20 @@ new #[Layout('layouts.pos')] #[Title('POS Terminal')] class extends Component {
             <div class="pos-cart-foot">
                 <div class="pos-totals">
                     <div class="row-line"><span class="text-muted">Subtotal</span><span class="tabular-nums" x-text="money(subtotal)"></span></div>
+                    <template x-for="d in appliedDeals" :key="'ad' + d.deal_id">
+                        <div class="row-line text-success"><span class="text-truncate"><i class="ri-price-tag-3-line me-1"></i><span x-text="d.name + (d.times > 1 ? ' ×' + d.times : '')"></span></span><span class="tabular-nums" x-text="'-' + money(d.saving)"></span></div>
+                    </template>
+                    <div class="row-line" x-show="dealIds.length && !appliedDeals.length && !pricingBusy" x-cloak><span class="small text-warning">The picked deal does not fit this cart yet</span><span></span></div>
+                    <template x-if="couponCode">
+                        <div class="row-line" :class="coupon ? 'text-success' : 'text-danger'">
+                            <span class="d-flex align-items-center gap-1 min-w-0">
+                                <i class="ri-coupon-3-line"></i><span class="font-monospace" x-text="couponCode"></span>
+                                <small class="text-truncate" x-text="coupon ? coupon.label : (couponError || 'Checking…')"></small>
+                                <button type="button" class="btn btn-sm p-0 text-danger" x-on:click="removeCoupon()" title="Remove coupon"><i class="ri-close-circle-line"></i></button>
+                            </span>
+                            <span class="tabular-nums" x-show="coupon" x-text="'-' + money(couponDiscount)"></span>
+                        </div>
+                    </template>
                     <div class="row-line align-items-center">
                         <span class="text-muted d-flex align-items-center gap-2">Discount
                             <span class="input-group input-group-sm" style="width: 130px">
@@ -494,7 +612,17 @@ new #[Layout('layouts.pos')] #[Title('POS Terminal')] class extends Component {
                     </template>
                     <div class="row-line grand"><span>Total</span><span class="tabular-nums" x-text="money(payable)"></span></div>
                 </div>
-                <div class="d-flex gap-2 mt-3">
+                <div class="d-flex gap-2 mt-3" x-show="config.dealCount || config.hasCoupons || dealIds.length || couponCode" x-cloak>
+                    <button type="button" class="btn btn-light-success btn-sm flex-shrink-0 text-nowrap d-inline-flex align-items-center gap-1" x-show="config.dealCount || dealIds.length" x-on:click="openDeals()" :disabled="!cart.length">
+                        <i class="ri-gift-line"></i>Deals
+                        <span class="badge rounded-pill bg-success" x-show="qualifyingDeals" x-text="qualifyingDeals"></span>
+                    </button>
+                    <form class="input-group input-group-sm flex-grow-1" style="min-width: 0" x-show="!couponCode" x-on:submit.prevent="applyCoupon()">
+                        <input type="text" class="form-control text-uppercase font-monospace" placeholder="Coupon code" x-model="couponInput" :disabled="!cart.length" aria-label="Coupon code" autocomplete="off">
+                        <button type="submit" class="btn btn-light border" :disabled="!cart.length || !couponInput.trim()">Apply</button>
+                    </form>
+                </div>
+                <div class="d-flex gap-2 mt-2">
                     <button type="button" class="btn btn-light-warning px-3" x-on:click="hold()" :disabled="!cart.length" title="Hold cart"><i class="ri-pause-line"></i></button>
                     <button type="button" class="btn btn-light-danger px-3" x-on:click="clearCart()" :disabled="!cart.length" title="Clear cart"><i class="ri-delete-bin-line"></i></button>
                     <button type="button" class="btn btn-primary pos-pay-btn flex-grow-1" x-on:click="openCheckout()" :disabled="!cart.length">
@@ -676,6 +804,47 @@ new #[Layout('layouts.pos')] #[Title('POS Terminal')] class extends Component {
                             </div>
                         </div>
                     </template>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    {{-- ================= Deals picker ================= --}}
+    <div class="sgms-modal" x-show="dealsOpen" x-cloak>
+        <div class="sgms-modal-backdrop" x-on:click="dealsOpen = false"></div>
+        <div class="modal modal-sheet show" style="display:block" x-on:mousedown.self="dealsOpen = false">
+            <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">
+                <div class="modal-content">
+                    <div class="modal-header position-relative">
+                        <div>
+                            <h5 class="modal-title fw-semibold">Deals</h5>
+                            <small class="text-muted">Tick the deals for this bill. Savings are worked out on the items in the cart.</small>
+                        </div>
+                        <button type="button" class="btn-close" x-on:click="dealsOpen = false"></button>
+                    </div>
+                    <div class="modal-body">
+                        <div class="text-center text-muted py-3" x-show="pricingBusy && !dealOptions.length"><span class="spinner-border spinner-border-sm me-2"></span>Checking the cart…</div>
+                        <div class="vstack gap-2">
+                            <template x-for="d in dealOptions" :key="'do' + d.id">
+                                <label class="d-flex align-items-center gap-3 border rounded-3 p-2 cursor-pointer" :class="{ 'border-success bg-success-subtle': dealIds.includes(d.id), 'opacity-75': d.saving <= 0 && !dealIds.includes(d.id) }">
+                                    <input type="checkbox" class="form-check-input mt-0" :checked="dealIds.includes(d.id)" x-on:change="toggleDeal(d.id)">
+                                    <div class="flex-grow-1 min-w-0">
+                                        <div class="fw-semibold text-truncate" x-text="d.name"></div>
+                                        <small class="text-muted" x-text="d.offer"></small>
+                                    </div>
+                                    <div class="text-end small text-nowrap">
+                                        <template x-if="d.saving > 0"><span class="text-success fw-semibold" x-text="'Saves ' + money(d.saving) + (d.times > 1 ? ' (×' + d.times + ')' : '')"></span></template>
+                                        <template x-if="d.saving <= 0"><span class="text-muted">Cart does not fit</span></template>
+                                    </div>
+                                </label>
+                            </template>
+                            <div class="text-muted small text-center py-3" x-show="!pricingBusy && !dealOptions.length">No deals are running at the POS right now.</div>
+                        </div>
+                    </div>
+                    <div class="modal-footer">
+                        <span class="me-auto small text-success fw-semibold" x-show="dealSaving > 0" x-text="'Total saving ' + money(dealSaving)"></span>
+                        <button type="button" class="btn btn-primary" x-on:click="dealsOpen = false">Done</button>
+                    </div>
                 </div>
             </div>
         </div>

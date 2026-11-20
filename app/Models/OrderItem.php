@@ -12,11 +12,11 @@ class OrderItem extends Model
 
     public $timestamps = false;
 
-    protected $fillable = ['tenant_id', 'order_id', 'product_variant_id', 'product_name', 'variant_name', 'quantity', 'unit_price', 'total'];
+    protected $fillable = ['tenant_id', 'order_id', 'product_variant_id', 'product_name', 'variant_name', 'quantity', 'unit_price', 'discount', 'total', 'deal_id', 'deal_group', 'deal_name'];
 
     protected function casts(): array
     {
-        return ['unit_price' => 'decimal:2', 'total' => 'decimal:2', 'quantity' => 'integer'];
+        return ['unit_price' => 'decimal:2', 'discount' => 'decimal:2', 'total' => 'decimal:2', 'quantity' => 'integer', 'deal_group' => 'integer'];
     }
 
     public function order(): BelongsTo

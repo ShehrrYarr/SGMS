@@ -108,7 +108,7 @@ Livewire component.
 
 | Order status | What happens |
 |---|---|
-| New (`pending`) | Items are reserved: online stock = all branches − pending orders. Nothing is posted yet. |
+| New (`pending`) | Items are reserved: online stock = all branches − pending orders − each colour/size's *Keep for shop* number. Nothing is posted yet. |
 | Confirmed | Staff pick the shipping branch. A normal sale invoice is created there (`channel = online`): stock out, customer ledger, delivery charge on the invoice. Prepaid orders are paid into the account the customer chose. |
 | Shipped | Courier and tracking number shown to the customer. |
 | Delivered | Cash on delivery can be collected into a drawer/bank; otherwise it stays due on the customer's account. |
@@ -117,11 +117,15 @@ Livewire component.
 Delivery charges count as revenue in Profit & Loss; Sales Analysis can group by
 channel (in-store vs online).
 
-**Back office** (owner/manager): *Online Orders* (with a bell and sidebar badge
-for new orders, per-branch stock on each order, WhatsApp message shortcuts,
-payment receipt check), *Coupons*, *Reviews* (approve before publishing).
-Product form: show/hide online, featured, compare-at ("was") price, one photo
-per colour, size chart image. Owner settings:
+**Back office.** *Online Orders* (with a bell and sidebar badge for new
+orders, per-branch stock on each order, WhatsApp message shortcuts, payment
+receipt check), *Deals* and *Coupons* are open to every staff role; cashiers
+and managers see new orders plus the orders their own branch ships, and can
+only confirm, ship, take payment, cancel or refund from their own branch.
+*Reviews* (approve before publishing) is for owners and managers. Product
+form: show/hide online, featured, compare-at ("was") price, **allow cash on
+delivery**, **Keep for shop** per colour/size, one photo per colour, size chart
+image. Owner settings:
 
 - *Settings › Online store*: open/close the store, delivery charge and free
   delivery threshold, cash on delivery, which bank accounts and JazzCash /
@@ -132,6 +136,46 @@ per colour, size chart image. Owner settings:
   switching (`?preview_theme=key` while signed in as staff).
 
 The platform admin can disable any shop's store from *Shops › shop*.
+
+**Keep for shop (online reserve).** Each colour/size has a number of pieces
+held back for walk-in customers. With 10 in stock and 3 kept, the store sells at
+most 7 and shows the size as sold out once stock is 3 or less. It starts at 0
+(the generator on the product form can set it for new colours/sizes). The POS
+is not affected.
+
+**Cash on delivery per product.** Products with *Allow cash on delivery* off
+are advance payment only: the product page says so, and a bag that contains one
+hides cash on delivery at checkout. Every prepaid (bank / wallet) order needs
+the transfer receipt uploaded before it can be placed.
+
+**Deals** (`app/Models/Deal.php`, `app/Services/DealEngine.php`, page *Deals*):
+
+| Type | Example | How it works |
+|---|---|---|
+| Bundle | Polo + Jeans for Rs. 2,999 | One or more slots, each "N pieces of these products / categories"; the set sells for the bundle price. |
+| Buy X, get Y | Buy 2, get 1 free | Groups of X + Y matching pieces; the cheapest Y of each group are free. |
+| Multi-buy | Any 3 T-shirts for Rs. 2,500 | Groups of N matching pieces for a fixed price. |
+| Percent / amount off | 20% off jeans | Every matching piece is discounted. |
+
+- A deal works online, at the POS, or both, in every branch, between optional
+  dates, and repeats as often as the bill qualifies (optional *max per bill*).
+- **Online** every live deal is tried automatically; the biggest saving wins
+  and the next deal is tried on the pieces left. The bag, checkout, order page
+  and the store's *Deals* page (`/{shop}/deals`, linked in the menu while a
+  deal runs) show it; product cards and pages carry a deal badge.
+- **At the POS** the cashier picks deals with the *Deals* button; the picker
+  shows what each live deal would save on the cart. Lines with their own
+  discount are left out of deals. Checkout works the deal out again on the
+  server.
+- Deal savings are line discounts on the invoice (`sale_items.deal_id`,
+  `deal_group`, `deal_name`). Pieces sold together in a bundle, buy X get Y or
+  multi-buy share a `deal_group` and can only be returned together, for what
+  they were sold at. Per-piece discounts return piece by piece.
+
+**Coupons** work online, at the POS, or both (POS: the coupon field under the
+cart). A coupon only discounts items that are not already in a deal; its
+minimum spend is checked on the bill after deals. On returns the coupon is
+taken back only from the lines it discounted.
 
 **Themes** (`app/Support/Store/Themes.php`, views in
 `resources/views/store/themes/{key}`, styles in `public/store/themes/{key}.css`):
@@ -150,8 +194,11 @@ used: `.claude/skills/frontend-design` (Anthropic) and
 `.claude/skills/storefront-best-practices` (Medusa).
 
 The demo seed opens the Urban Garments store with eight products (a generated
-illustration per colour, size charts), three banners, coupons `WELCOME10` and
-`EID500`, and five online orders at different stages.
+illustration per colour, size charts), three banners, coupons `WELCOME10`
+(online), `EID500` (both) and `SHOP200` (POS), four deals (Polo + Jeans bundle,
+tees buy 2 get 1, any 2 trousers for Rs. 4,500, Rs. 500 off hoodies at the
+POS), an advance-payment-only kurta, two shirts of each size kept for the shop,
+and five online orders at different stages (prepaid ones with a receipt).
 
 ## Scheduler
 

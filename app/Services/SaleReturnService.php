@@ -46,9 +46,10 @@ class SaleReturnService
         return DB::transaction(function () use ($sale, $quantities, $method, $accountId, $reason, $restock) {
             $sale = Sale::query()->lockForUpdate()->findOrFail($sale->id);
             $items = SaleItem::query()->where('sale_id', $sale->id)->whereIn('id', array_keys($quantities))->lockForUpdate()->get()->keyBy('id');
+            $this->ensureWholeDeals($sale, $items, $quantities);
 
-            // Spread invoice-level discount and tax proportionally over the lines (delivery charges excluded).
-            $ratio = (float) $sale->subtotal > 0 ? ((float) $sale->total_amount - (float) $sale->shipping_fee) / (float) $sale->subtotal : 0;
+            // Each line's share of the till discount, the coupon (lines outside deals only) and tax; delivery excluded.
+            $factors = $sale->returnFactors();
             $lines = [];
             $total = 0.0;
 
@@ -59,7 +60,7 @@ class SaleReturnService
                     throw new BusinessException("Only {$item->returnable_quantity} unit(s) of an item can still be returned.");
                 }
 
-                $unit = round_money($item->net_unit_price * $ratio);
+                $unit = round_money($item->net_unit_price * ($factors[$item->id] ?? 0));
                 $lineTotal = round_money($unit * $quantity);
                 $lines[] = compact('item', 'quantity', 'unit', 'lineTotal');
                 $total += $lineTotal;
@@ -174,6 +175,35 @@ class SaleReturnService
 
             return $return;
         }, 3);
+    }
+
+    /**
+     * Pieces sold together in a deal (bundle, buy X get Y, multi-buy) come
+     * back together: every piece of the deal group, all at once.
+     *
+     * @param  \Illuminate\Support\Collection<int, SaleItem>  $items
+     * @param  array<int,int>  $quantities
+     */
+    protected function ensureWholeDeals(Sale $sale, $items, array $quantities): void
+    {
+        $groups = $items->whereNotNull('deal_group')->pluck('deal_group')->unique();
+
+        if ($groups->isEmpty()) {
+            return;
+        }
+
+        $members = SaleItem::query()->where('sale_id', $sale->id)->whereIn('deal_group', $groups)
+            ->with('variant.product:id,name', 'variant.color:id,name', 'variant.size:id,code')->get();
+
+        foreach ($members->groupBy('deal_group') as $group) {
+            $whole = $group->every(fn (SaleItem $m) => $m->returnable_quantity > 0 && (int) ($quantities[$m->id] ?? 0) === (int) $m->returnable_quantity);
+
+            if (! $whole) {
+                $pieces = $group->map(fn (SaleItem $m) => $m->quantity.' × '.$m->variant?->label)->implode(', ');
+
+                throw new BusinessException("\"{$group->first()->deal_name}\" was sold as a deal. Return all of it together: {$pieces}.");
+            }
+        }
     }
 
     protected function settle(SaleReturn $return, Sale $sale, string $method, float $amount, ?PaymentAccount $account): void

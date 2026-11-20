@@ -8,6 +8,7 @@ use App\Models\Category;
 use App\Models\Color;
 use App\Models\Coupon;
 use App\Models\Customer;
+use App\Models\Deal;
 use App\Models\ExpenseCategory;
 use App\Models\Order;
 use App\Models\PaymentAccount;
@@ -36,6 +37,7 @@ use App\Services\Store\OrderService;
 use App\Services\TenantProvisioner;
 use Illuminate\Database\Seeder;
 use Database\Seeders\Support\GarmentArt;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -465,8 +467,36 @@ class DatabaseSeeder extends Seeder
         $tenant->update(['settings' => $settings, 'store_enabled' => true]);
         tenancy()->set($tenant->fresh());
 
-        Coupon::create(['code' => 'WELCOME10', 'type' => 'percent', 'value' => 10, 'max_discount' => 500]);
-        Coupon::create(['code' => 'EID500', 'type' => 'fixed', 'value' => 500, 'min_order' => 4000, 'expires_at' => today()->addMonth()]);
+        Coupon::create(['code' => 'WELCOME10', 'type' => 'percent', 'channel' => 'online', 'value' => 10, 'max_discount' => 500]);
+        Coupon::create(['code' => 'EID500', 'type' => 'fixed', 'channel' => 'both', 'value' => 500, 'min_order' => 4000, 'expires_at' => today()->addMonth()]);
+        Coupon::create(['code' => 'SHOP200', 'type' => 'fixed', 'channel' => 'pos', 'value' => 200, 'min_order' => 2500]);
+
+        // The kurta is made to order: advance payment only. Two shirts of each
+        // colour/size are kept for walk-in customers.
+        Product::query()->where('name', 'Embroidered Lawn Kurta')->update(['allow_cod' => false]);
+        ProductVariant::query()->whereHas('product', fn ($q) => $q->where('name', 'Oxford Cotton Shirt'))->update(['online_reserve' => 2]);
+
+        // Deals for the store and the POS.
+        $productId = fn (string $name) => Product::query()->where('name', $name)->value('id');
+        $deal = function (array $attributes, array $parts) {
+            $deal = Deal::create($attributes);
+            foreach ($parts as $i => $part) {
+                $deal->parts()->create($part + ['sort' => $i]);
+            }
+        };
+        $deal(['name' => 'Polo + Jeans combo', 'type' => 'bundle', 'price' => 2999], [
+            ['quantity' => 1, 'product_ids' => [$productId('Classic Pique Polo')]],
+            ['quantity' => 1, 'product_ids' => [$productId('Slim Fit Denim Jeans')]],
+        ]);
+        $deal(['name' => 'Crew tees: buy 2, get 1 free', 'type' => 'bxgy', 'buy_qty' => 2, 'get_qty' => 1], [
+            ['product_ids' => [$productId('Heavyweight Crew Tee')]],
+        ]);
+        $deal(['name' => 'Any 2 trousers for Rs. 4,500', 'type' => 'multibuy', 'buy_qty' => 2, 'price' => 4500], [
+            ['category_ids' => [$categories['Trousers']]],
+        ]);
+        $deal(['name' => 'Hoodie week', 'type' => 'discount', 'channel' => 'pos', 'discount_type' => 'fixed', 'discount_value' => 500, 'expires_at' => today()->addWeeks(2)], [
+            ['category_ids' => [$categories['Hoodies']]],
+        ]);
 
         // Online orders at every stage, placed through the real checkout service.
         $variant = fn (string $product, string $colorName, string $sizeCode) => ProductVariant::query()
@@ -479,7 +509,23 @@ class DatabaseSeeder extends Seeder
                 $cart->add($variantId, $qty);
             }
 
-            return $orders->place($details + ['address' => 'House 12, Street 4', 'city' => 'Lahore'], $customer);
+            // Prepaid orders come with the shopper's transfer screenshot.
+            $receipt = null;
+
+            if ($details['payment_method'] !== 'cod') {
+                $account = PaymentAccount::query()->findOrFail($details['payment_account_id']);
+                $path = tempnam(sys_get_temp_dir(), 'sgms-receipt');
+                file_put_contents($path, GarmentArt::transferReceipt(
+                    $details['payment_method'] === 'wallet' ? 'JazzCash' : 'Mobile Banking',
+                    $account->account_name,
+                    money($cart->summary()['total'], decimals: 0),
+                    $details['payment_reference'] ?? 'TRX'.random_int(100000, 999999),
+                    now()->format('d M Y, h:i A'),
+                ));
+                $receipt = new UploadedFile($path, 'receipt.svg', 'image/svg+xml', null, true);
+            }
+
+            return $orders->place($details + ['address' => 'House 12, Street 4', 'city' => 'Lahore'], $customer, $receipt);
         };
 
         // Delivered, cash collected into the drawer.
@@ -505,7 +551,6 @@ class DatabaseSeeder extends Seeder
         Order::query()->whereIn('id', [$delivered->id, $shipped->id, $cancelled->id])->update(['seen_at' => now()]);
 
         // Reviews from customers who bought the product.
-        $productId = fn (string $name) => Product::query()->where('name', $name)->value('id');
         ProductReview::create(['product_id' => $productId('Slim Fit Denim Jeans'), 'customer_id' => $bilal->id, 'rating' => 5, 'title' => 'Fits exactly as listed', 'body' => 'Ordered my usual L and the waist and length are spot on. The stretch makes it comfortable all day.', 'status' => 'approved']);
         ProductReview::create(['product_id' => $productId('Fleece Pullover Hoodie'), 'customer_id' => $bilal->id, 'rating' => 4, 'title' => 'Warm and soft', 'body' => 'Good thick fleece. Sleeves are slightly long for me but it is very warm.', 'status' => 'approved']);
         ProductReview::create(['product_id' => $productId('Oxford Cotton Shirt'), 'customer_id' => $sana->id, 'rating' => 5, 'title' => 'Bought for my husband', 'body' => 'Nice crisp fabric and the white one did not go see-through.', 'status' => 'pending']);

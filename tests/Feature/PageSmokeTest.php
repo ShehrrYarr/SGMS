@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Models\Customer;
 use App\Models\CustomerLedger;
+use App\Models\Order;
 use App\Models\PaymentAccount;
 use App\Models\Product;
 use App\Models\Purchase;
@@ -67,6 +68,8 @@ class PageSmokeTest extends TestCase
             route('app.attributes'), route('app.attributes', ['tab' => 'colors']), route('app.attributes', ['tab' => 'sizes']),
             route('app.accounts.index'), route('app.accounts.show', $account), route('app.expenses.index'),
             route('app.branches'), route('app.users'), route('app.settings'),
+            route('app.orders.index'), route('app.coupons'), route('app.deals'), route('app.reviews'),
+            route('app.orders.show', Order::query()->forTenant($id)->whereNotNull('sale_id')->firstOrFail()),
         ];
 
         $owner = $this->user('owner@urbangarments.com');
@@ -85,11 +88,14 @@ class PageSmokeTest extends TestCase
     {
         $cashier = $this->user('cashier@urbangarments.com');
 
-        foreach ([route('app.dashboard'), route('app.pos'), route('app.sales.index'), route('app.customers.index'), route('app.returns.create')] as $url) {
+        $pending = Order::query()->forTenant($this->tenant->id)->where('status', 'pending')->firstOrFail();
+
+        foreach ([route('app.dashboard'), route('app.pos'), route('app.sales.index'), route('app.customers.index'), route('app.returns.create'),
+            route('app.orders.index'), route('app.orders.show', $pending), route('app.coupons'), route('app.deals')] as $url) {
             $this->actingAs($cashier, 'web')->get($url)->assertOk();
         }
 
-        foreach ([route('app.purchases.index'), route('app.vendors.index'), route('app.inventory.index'), route('app.accounts.index'), route('app.branches'), route('app.settings')] as $url) {
+        foreach ([route('app.purchases.index'), route('app.vendors.index'), route('app.inventory.index'), route('app.accounts.index'), route('app.branches'), route('app.settings'), route('app.reviews')] as $url) {
             $this->actingAs($cashier, 'web')->get($url)->assertForbidden();
         }
 
@@ -108,6 +114,11 @@ class PageSmokeTest extends TestCase
         // All demo sales happened at Main Store; the City Mall manager cannot open them.
         $mainSale = Sale::query()->forTenant($this->tenant->id)->firstOrFail();
         $this->actingAs($manager, 'web')->get(route('app.sales.show', $mainSale))->assertForbidden();
+
+        // Online orders shipped from Main Store are not theirs either; new orders are.
+        $mainOrder = Order::query()->forTenant($this->tenant->id)->whereNotNull('branch_id')->firstOrFail();
+        $this->actingAs($manager, 'web')->get(route('app.orders.show', $mainOrder))->assertForbidden();
+        $this->actingAs($manager, 'web')->get(route('app.orders.index'))->assertOk()->assertDontSee($mainOrder->order_number);
     }
 
     public function test_super_admin_pages(): void

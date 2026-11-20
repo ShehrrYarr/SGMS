@@ -40,6 +40,31 @@ class StorefrontController extends Controller
         return $this->listing($request, $category);
     }
 
+    /** Every live online deal with the products that count towards it. */
+    public function deals(): View
+    {
+        $deals = storefront()->deals();
+        $ids = $deals->flatMap(fn ($deal) => $deal->productIds())->unique()->values();
+        $cards = $ids->isEmpty() ? collect() : $this->catalog->cards()->whereIn('products.id', $ids)
+            ->orderByDesc('products.is_featured')->latest('products.id')->get()->keyBy('id');
+
+        return view('store.pages.deals', [
+            'deals' => $deals->map(fn ($deal) => [
+                'deal' => $deal,
+                // Bundles: one row of products per part ("pick 1 of these").
+                'parts' => $deal->parts->map(function ($part) use ($cards) {
+                    $categories = array_map('intval', $part->category_ids ?? []);
+                    $products = array_map('intval', $part->product_ids ?? []);
+
+                    return [
+                        'quantity' => $part->quantity,
+                        'products' => $cards->filter(fn ($p) => in_array($p->id, $products, true) || in_array((int) $p->category_id, $categories, true))->values(),
+                    ];
+                }),
+            ])->filter(fn ($row) => $row['parts']->sum(fn ($part) => $part['products']->count()) > 0)->values(),
+        ]);
+    }
+
     public function product(string $tenant, string $slug): View
     {
         $product = $this->catalog->product($slug);

@@ -56,7 +56,7 @@
                 <td class="right">{{ number_format($item->quantity * $item->unit_price, 2) }}</td>
             </tr>
             @if ((float) $item->discount > 0)
-                <tr><td class="muted">&nbsp; Discount</td><td class="right">-{{ number_format($item->discount, 2) }}</td></tr>
+                <tr><td class="muted">&nbsp; {{ $item->deal_name ? 'Deal: '.$item->deal_name : 'Discount' }}</td><td class="right">-{{ number_format($item->discount, 2) }}</td></tr>
             @endif
         @endforeach
     </table>
@@ -64,7 +64,8 @@
     <table>
         <tr><td>Items</td><td class="right">{{ $sale->items->sum('quantity') }}</td></tr>
         <tr><td>Subtotal</td><td class="right">{{ number_format($sale->subtotal, 2) }}</td></tr>
-        @if ((float) $sale->discount > 0)<tr><td>Discount</td><td class="right">-{{ number_format($sale->discount, 2) }}</td></tr>@endif
+        @if ((float) $sale->coupon_discount > 0)<tr><td>Coupon {{ $sale->coupon_code }}</td><td class="right">-{{ number_format($sale->coupon_discount, 2) }}</td></tr>@endif
+        @if (round((float) $sale->discount - (float) $sale->coupon_discount, 2) > 0)<tr><td>Discount</td><td class="right">-{{ number_format((float) $sale->discount - (float) $sale->coupon_discount, 2) }}</td></tr>@endif
         @if ((float) $sale->tax > 0)<tr><td>Tax ({{ rtrim(rtrim(number_format($tenant->tax_rate, 2), '0'), '.') }}%)</td><td class="right">{{ number_format($sale->tax, 2) }}</td></tr>@endif
         <tr class="grand"><td>TOTAL</td><td class="right">{{ $tenant->currency_symbol }} {{ number_format($sale->total_amount, 2) }}</td></tr>
     </table>

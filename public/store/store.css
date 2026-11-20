@@ -551,6 +551,35 @@ form.is-busy { opacity: .55; pointer-events: none; }
 .sf-footer-links a { text-decoration: none; opacity: .85; }
 .sf-footer-links a:hover { opacity: 1; text-decoration: underline; }
 
+/* Deals, advance payment ------------------------------------------------ */
+.sf-card__deal, .sf-line__deal {
+    display: inline-flex; align-items: center; gap: 5px; align-self: flex-start;
+    font-size: .8rem; font-weight: 700; color: var(--ok); line-height: 1.3;
+}
+.sf-card__deal .sf-icon, .sf-line__deal .sf-icon { width: 14px; height: 14px; flex: none; }
+.sf-line__note { font-size: .8rem; font-weight: 600; color: var(--warn); }
+.sf-dealbox { list-style: none; margin: 0 0 18px; padding: 0; display: grid; gap: 8px; }
+.sf-dealbox li {
+    display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; align-items: center;
+    padding: 10px 14px; border-radius: var(--radius-sm);
+    background: color-mix(in srgb, var(--ok) 9%, var(--surface)); border: 1px dashed color-mix(in srgb, var(--ok) 45%, transparent);
+}
+.sf-dealbox .sf-icon { color: var(--ok); }
+.sf-dealbox small { display: block; color: var(--muted); font-size: .8rem; }
+.sf-trust__prepay { color: var(--warn); }
+.sf-trust__prepay b { color: var(--ink); }
+.sf-deals-page__lead { max-width: 60ch; margin: -8px 0 24px; }
+.sf-deal { padding: 24px 0 32px; border-top: 1px solid var(--line); scroll-margin-top: 96px; }
+.sf-deal__head { margin-bottom: 16px; display: grid; gap: 6px; }
+.sf-deal__offer {
+    display: inline-flex; align-items: center; gap: 6px; justify-self: start;
+    padding: 4px 10px; border-radius: 999px; background: var(--ok); color: #fff; font-size: .82rem; font-weight: 700;
+}
+.sf-deal__offer .sf-icon { width: 14px; height: 14px; }
+.sf-deal__title { margin: 0; font-size: clamp(1.25rem, 1rem + 1vw, 1.6rem); }
+.sf-deal__part { margin: 20px 0 10px; font-size: 1rem; font-family: var(--font-body); text-transform: none; letter-spacing: 0; }
+.sf-deal:target .sf-deal__offer { outline: 3px solid color-mix(in srgb, var(--ok) 35%, transparent); outline-offset: 2px; }
+
 @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
 }

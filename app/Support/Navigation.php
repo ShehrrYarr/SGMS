@@ -25,11 +25,12 @@ class Navigation
                 ['label' => 'Returns & Exchanges', 'icon' => 'ri-arrow-go-back-line', 'route' => 'app.returns.index', 'active' => 'app.returns.*'],
                 ['label' => 'Customers', 'icon' => 'ri-group-line', 'route' => 'app.customers.index', 'active' => 'app.customers.*'],
             ]],
-            $manage ? ['title' => 'Online Store', 'items' => [
+            ['title' => 'Online Store & Offers', 'items' => array_values(array_filter([
                 ['label' => 'Online Orders', 'icon' => 'ri-shopping-bag-3-line', 'route' => 'app.orders.index', 'active' => 'app.orders.*', 'badge' => static::count(fn () => \App\Models\Order::query()->where('status', 'pending')->count())],
+                ['label' => 'Deals', 'icon' => 'ri-gift-line', 'route' => 'app.deals', 'active' => 'app.deals'],
                 ['label' => 'Coupons', 'icon' => 'ri-coupon-3-line', 'route' => 'app.coupons', 'active' => 'app.coupons'],
-                ['label' => 'Reviews', 'icon' => 'ri-star-smile-line', 'route' => 'app.reviews', 'active' => 'app.reviews', 'badge' => static::count(fn () => \App\Models\ProductReview::query()->where('status', 'pending')->count())],
-            ]] : null,
+                $manage ? ['label' => 'Reviews', 'icon' => 'ri-star-smile-line', 'route' => 'app.reviews', 'active' => 'app.reviews', 'badge' => static::count(fn () => \App\Models\ProductReview::query()->where('status', 'pending')->count())] : null,
+            ]))],
             $manage ? ['title' => 'Purchasing', 'items' => [
                 ['label' => 'Lot Purchases', 'icon' => 'ri-inbox-archive-line', 'route' => 'app.purchases.index', 'active' => 'app.purchases.*'],
                 ['label' => 'Vendors', 'icon' => 'ri-truck-line', 'route' => 'app.vendors.index', 'active' => 'app.vendors.*'],

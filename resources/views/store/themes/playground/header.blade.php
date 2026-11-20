@@ -10,6 +10,7 @@
             @foreach ($sf->categories()->take(5) as $cat)
                 <a href="{{ route('store.category', $cat->slug) }}" @class(['is-on' => request()->route('category')?->id === $cat->id])>{{ $cat->name }}</a>
             @endforeach
+            @if ($sf->deals()->isNotEmpty())<a href="{{ route('store.deals') }}">Deals</a>@endif
             <a href="{{ route('store.shop', ['sale' => 1]) }}" class="pg-nav__sale">Sale</a>
         </nav>
         <form action="{{ route('store.shop') }}" method="get" class="sf-search pg-search sf-only-desktop" role="search">
