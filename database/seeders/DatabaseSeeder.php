@@ -467,9 +467,8 @@ class DatabaseSeeder extends Seeder
         $tenant->update(['settings' => $settings, 'store_enabled' => true]);
         tenancy()->set($tenant->fresh());
 
-        Coupon::create(['code' => 'WELCOME10', 'type' => 'percent', 'channel' => 'online', 'value' => 10, 'max_discount' => 500]);
-        Coupon::create(['code' => 'EID500', 'type' => 'fixed', 'channel' => 'both', 'value' => 500, 'min_order' => 4000, 'expires_at' => today()->addMonth()]);
-        Coupon::create(['code' => 'SHOP200', 'type' => 'fixed', 'channel' => 'pos', 'value' => 200, 'min_order' => 2500]);
+        Coupon::create(['code' => 'WELCOME10', 'type' => 'percent', 'value' => 10, 'max_discount' => 500]);
+        Coupon::create(['code' => 'EID500', 'type' => 'fixed', 'value' => 500, 'min_order' => 4000, 'expires_at' => today()->addMonth()]);
 
         // The kurta is made to order: advance payment only. Two shirts of each
         // colour/size are kept for walk-in customers.

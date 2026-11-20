@@ -109,6 +109,47 @@ class Deal extends Model
         return $this->type !== 'discount';
     }
 
+    /**
+     * Sold as a set (a card at the POS) rather than a price cut that applies
+     * to single pieces by itself.
+     */
+    public function isSet(): bool
+    {
+        return $this->type !== 'discount';
+    }
+
+    /**
+     * One part per piece of a set, in the order the cashier picks them:
+     * a bundle repeats each part by its quantity, buy X get Y has X + Y
+     * pieces and a multi-buy has its N pieces.
+     *
+     * @return array<int, DealPart>
+     */
+    public function slots(): array
+    {
+        $parts = $this->relationLoaded('parts') ? $this->parts : $this->parts()->get();
+
+        return match ($this->type) {
+            'bundle' => $parts->flatMap(fn (DealPart $part) => array_fill(0, max(1, $part->quantity), $part))->values()->all(),
+            'bxgy' => $parts->isEmpty() ? [] : array_fill(0, max(1, (int) $this->buy_qty + (int) $this->get_qty), $parts->first()),
+            'multibuy' => $parts->isEmpty() ? [] : array_fill(0, max(1, (int) $this->buy_qty), $parts->first()),
+            default => [],
+        };
+    }
+
+    /** Products a part covers, categories expanded. */
+    public static function partProductIds(DealPart $part): array
+    {
+        $ids = array_map('intval', $part->product_ids ?? []);
+        $categories = array_map('intval', $part->category_ids ?? []);
+
+        if ($categories) {
+            $ids = array_merge($ids, Product::query()->whereIn('category_id', $categories)->pluck('id')->all());
+        }
+
+        return array_values(array_unique($ids));
+    }
+
     /** Short offer text, e.g. "Buy 2, get 1 free". */
     public function getOfferAttribute(): string
     {

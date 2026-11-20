@@ -28,7 +28,7 @@ use Tests\Concerns\CreatesShop;
 use Tests\TestCase;
 
 /**
- * Deals (POS + online), coupons by channel, the online stock reserve,
+ * Deals (POS cards + online), online-only coupons, the online stock reserve,
  * cash on delivery per product, and cashier access to the online desk.
  */
 class DealsCodReserveTest extends TestCase
@@ -96,16 +96,20 @@ class DealsCodReserveTest extends TestCase
         ]);
     }
 
-    /** Ring up a POS sale through the real Volt component. */
-    protected function ringUp(array $items, array $dealIds = [], ?string $coupon = null, float $pay = 0): array
+    /**
+     * Ring up a POS sale through the real Volt component.
+     *
+     * @param  array<int,int>  $items  variant id => quantity (loose lines)
+     * @param  array<int, array{0: Deal, 1: array<int,int>, 2?: int}>  $sets  [deal, piece variant ids, sets]
+     */
+    protected function ringUp(array $items, array $sets = [], float $pay = 0): array
     {
         return Volt::test('app.pos')->call('checkout', [
             'items' => collect($items)->map(fn ($qty, $variantId) => ['variant_id' => $variantId, 'quantity' => $qty, 'unit_price' => (float) ProductVariant::find($variantId)->retail_price, 'discount' => 0])->values()->all(),
-            'deal_ids' => $dealIds,
-            'coupon_code' => $coupon,
+            'deal_sets' => array_map(fn ($set) => ['deal_id' => $set[0]->id, 'pieces' => $set[1], 'qty' => $set[2] ?? 1], $sets),
             'discount' => 0,
             'apply_tax' => false,
-            'payments' => [['payment_account_id' => $this->drawer->id, 'amount' => $pay]],
+            'payments' => $pay > 0 ? [['payment_account_id' => $this->drawer->id, 'amount' => $pay]] : [],
         ])->effects['returns'][0];
     }
 
@@ -123,35 +127,35 @@ class DealsCodReserveTest extends TestCase
         ], null, $receipt);
     }
 
-    /* POS deals ----------------------------------------------------------- */
+    /* POS deal cards -------------------------------------------------------- */
 
-    public function test_cashier_picked_bundle_prices_the_set_and_is_returned_whole(): void
+    public function test_deal_card_set_is_priced_as_a_set_and_returned_whole(): void
     {
         $deal = $this->bundle();
 
-        $result = $this->ringUp([$this->polo->id => 1, $this->jeans->id => 2], [$deal->id], pay: 2999 + 2499);
+        // One combo set (two sets of it) plus a pair of jeans at full price.
+        $result = $this->ringUp([$this->jeans->id => 1], [[$deal, [$this->polo->id, $this->jeans->id], 2]], pay: 2 * 2999 + 2499);
         $this->assertTrue($result['ok'], $result['message'] ?? '');
 
         $sale = Sale::query()->with('items')->findOrFail($result['sale']['id']);
-        $this->assertEquals(5498, (float) $sale->total_amount);
+        $this->assertEquals(8497, (float) $sale->total_amount);
         $inDeal = $sale->items->whereNotNull('deal_id');
-        $this->assertCount(2, $inDeal);
-        $this->assertEquals(2999, $inDeal->sum(fn ($i) => (float) $i->total_price));
-        $this->assertSame(1, $inDeal->pluck('deal_group')->unique()->sole());
-        $this->assertEquals(2499, (float) $sale->items->whereNull('deal_id')->sole()->total_price);
+        $this->assertCount(4, $inDeal);
+        $this->assertSame([1, 2], $inDeal->pluck('deal_group')->unique()->sort()->values()->all());
+        $this->assertEquals(2999, $inDeal->where('deal_group', 1)->sum(fn ($i) => (float) $i->total_price));
 
-        // Only the whole bundle can come back, for what it was sold at.
-        $jeansInDeal = $inDeal->firstWhere('product_variant_id', $this->jeans->id);
-        $poloInDeal = $inDeal->firstWhere('product_variant_id', $this->polo->id);
+        // Only a whole set can come back, for what it was sold at.
+        $set = $inDeal->where('deal_group', 1);
+        $jeansInSet = $set->firstWhere('product_variant_id', $this->jeans->id);
 
         try {
-            app(SaleReturnService::class)->create($sale, [$jeansInDeal->id => 1], 'cash', $this->drawer->id);
+            app(SaleReturnService::class)->create($sale, [$jeansInSet->id => 1], 'cash', $this->drawer->id);
             $this->fail('Half a bundle was returned.');
         } catch (BusinessException $e) {
             $this->assertStringContainsString('was sold as a deal', $e->getMessage());
         }
 
-        $return = app(SaleReturnService::class)->create($sale->fresh(), [$jeansInDeal->id => 1, $poloInDeal->id => 1], 'cash', $this->drawer->id);
+        $return = app(SaleReturnService::class)->create($sale->fresh(), $set->mapWithKeys(fn ($i) => [$i->id => $i->quantity])->all(), 'cash', $this->drawer->id);
         $this->assertEquals(2999, (float) $return->total_amount);
 
         // The jeans bought outside the deal return on their own at full price.
@@ -159,29 +163,37 @@ class DealsCodReserveTest extends TestCase
         $this->assertEquals(2499, (float) app(SaleReturnService::class)->create($sale->fresh(), [$loose->id => 1], 'cash', $this->drawer->id)->total_amount);
     }
 
-    public function test_buy_two_get_one_repeats_and_respects_the_per_bill_limit(): void
+    public function test_buy_x_get_y_and_multi_buy_sets(): void
     {
-        $deal = $this->deal(['name' => 'Tees 2+1', 'type' => 'bxgy', 'buy_qty' => 2, 'get_qty' => 1], [['category_ids' => [$this->tees->id]]]);
+        $tees = $this->deal(['name' => 'Tees 2+1', 'type' => 'bxgy', 'buy_qty' => 2, 'get_qty' => 1, 'max_per_bill' => 2], [['category_ids' => [$this->tees->id]]]);
 
-        $result = $this->ringUp([$this->tee->id => 7], [$deal->id], pay: 5000);
+        $result = $this->ringUp([], [[$tees, [$this->tee->id, $this->tee->id, $this->tee->id], 2]], pay: 4000);
         $this->assertTrue($result['ok'], $result['message'] ?? '');
-        $sale = Sale::query()->with('items')->findOrFail($result['sale']['id']);
-        $this->assertEquals(5000, (float) $sale->total_amount); // 7 tees, 2 free
-        $this->assertSame([1, 2], $sale->items->whereNotNull('deal_group')->pluck('deal_group')->unique()->sort()->values()->all());
+        $this->assertEquals(4000, $result['sale']['total']); // 6 tees, 2 free
 
-        $deal->update(['max_per_bill' => 1]);
-        $result = $this->ringUp([$this->tee->id => 3], [$deal->id], pay: 2000);
-        $this->assertEquals(2000, $result['sale']['total']);
+        // The limit per bill counts every set of the deal.
+        $over = $this->ringUp([], [[$tees, [$this->tee->id, $this->tee->id, $this->tee->id], 3]], pay: 6000);
+        $this->assertFalse($over['ok']);
+        $this->assertStringContainsString('2 times per bill', $over['message']);
+
+        // A piece that isn't part of the deal, or a set with a piece missing, is refused.
+        $this->assertStringContainsString('is not part of', $this->ringUp([], [[$tees, [$this->tee->id, $this->tee->id, $this->polo->id]]], pay: 2799)['message']);
+        $this->assertStringContainsString('Pick every piece', $this->ringUp([], [[$tees, [$this->tee->id, $this->tee->id]]], pay: 2000)['message']);
+
+        $multi = $this->deal(['name' => 'Any 2 for 3,800', 'type' => 'multibuy', 'buy_qty' => 2, 'price' => 3800], [['product_ids' => [$this->polo->product_id, $this->jeans->product_id]]]);
+        $result = $this->ringUp([], [[$multi, [$this->polo->id, $this->jeans->id]]], pay: 3800);
+        $this->assertEquals(3800, $result['sale']['total']);
     }
 
-    public function test_multi_buy_and_per_piece_discount(): void
+    public function test_percent_off_deals_apply_by_themselves_at_the_pos(): void
     {
-        $multi = $this->deal(['name' => 'Any 2 for 3,800', 'type' => 'multibuy', 'buy_qty' => 2, 'price' => 3800], [['product_ids' => [$this->polo->product_id, $this->jeans->product_id]]]);
-        $result = $this->ringUp([$this->polo->id => 1, $this->jeans->id => 1], [$multi->id], pay: 3800);
-        $this->assertEquals(3800, $result['sale']['total']);
+        $this->deal(['name' => '15% off tees', 'type' => 'discount', 'discount_type' => 'percent', 'discount_value' => 15], [['category_ids' => [$this->tees->id]]]);
 
-        $off = $this->deal(['name' => '15% off tees', 'type' => 'discount', 'discount_type' => 'percent', 'discount_value' => 15], [['category_ids' => [$this->tees->id]]]);
-        $result = $this->ringUp([$this->tee->id => 2], [$off->id], pay: 1700);
+        $preview = Volt::test('app.pos')->call('pricing', ['items' => [['variant_id' => $this->tee->id, 'quantity' => 2, 'unit_price' => 1000, 'discount' => 0]]])->effects['returns'][0];
+        $this->assertEquals(300, $preview['saving']);
+        $this->assertEquals(300, $preview['lines'][$this->tee->id]['discount']);
+
+        $result = $this->ringUp([$this->tee->id => 2], pay: 1700);
         $sale = Sale::query()->with('items')->findOrFail($result['sale']['id']);
         $this->assertEquals(1700, (float) $sale->total_amount);
         $this->assertNull($sale->items->sole()->deal_group); // per-piece deals don't bind items
@@ -193,76 +205,69 @@ class DealsCodReserveTest extends TestCase
     public function test_pos_refuses_online_only_or_ended_deals(): void
     {
         $online = $this->bundle('online');
-        $result = $this->ringUp([$this->polo->id => 1, $this->jeans->id => 1], [$online->id], pay: 2999);
+        $result = $this->ringUp([], [[$online, [$this->polo->id, $this->jeans->id]]], pay: 2999);
         $this->assertFalse($result['ok']);
         $this->assertSame(0, Sale::query()->count());
 
         $ended = $this->bundle();
         $ended->update(['expires_at' => today()->subDay()]);
-        $this->assertFalse($this->ringUp([$this->polo->id => 1, $this->jeans->id => 1], [$ended->id], pay: 2999)['ok']);
+        $this->assertFalse($this->ringUp([], [[$ended, [$this->polo->id, $this->jeans->id]]], pay: 2999)['ok']);
     }
 
-    public function test_pos_pricing_previews_every_live_deal(): void
+    public function test_pos_lists_set_deals_as_cards_with_one_step_per_piece(): void
     {
         $bundle = $this->bundle();
-        $tees = $this->deal(['name' => 'Tees 2+1', 'type' => 'bxgy', 'buy_qty' => 2, 'get_qty' => 1], [['product_ids' => [$this->tee->product_id]]]);
+        $this->deal(['name' => 'Tees 2+1', 'type' => 'bxgy', 'buy_qty' => 2, 'get_qty' => 1], [['category_ids' => [$this->tees->id]]]);
+        $this->deal(['name' => '15% off tees', 'type' => 'discount', 'discount_type' => 'percent', 'discount_value' => 15], [['category_ids' => [$this->tees->id]]]);
 
-        $res = Volt::test('app.pos')->call('pricing', [
-            'items' => [
-                ['variant_id' => $this->polo->id, 'quantity' => 1, 'unit_price' => 1799, 'discount' => 0],
-                ['variant_id' => $this->jeans->id, 'quantity' => 1, 'unit_price' => 2499, 'discount' => 0],
-            ],
-            'deal_ids' => [$bundle->id],
-            'coupon_code' => null,
-        ])->effects['returns'][0];
+        $config = Volt::test('app.pos')->viewData('config');
+        $cards = collect($config['deals'])->keyBy('name');
 
-        $this->assertEquals(1299, $res['saving']);
-        $options = collect($res['options'])->keyBy('id');
-        $this->assertEquals(1299, $options[$bundle->id]['saving']);
-        $this->assertEquals(0, $options[$tees->id]['saving']);
+        $this->assertSame(['Polo + Jeans', 'Tees 2+1'], $cards->keys()->sort()->values()->all()); // % off is not a card
+        $this->assertSame(1, $config['autoDeals']);
+        $this->assertSame([[$this->polo->product_id], [$this->jeans->product_id]], array_column($cards['Polo + Jeans']['steps'], 'products'));
+        $this->assertCount(3, $cards['Tees 2+1']['steps']);
+        $this->assertSame('any Tees', $cards['Tees 2+1']['steps'][0]['hint']);
+        $this->assertSame([$this->tee->product_id], $cards['Tees 2+1']['steps'][0]['products']);
+        $this->assertEquals(2999, $cards['Polo + Jeans']['price']);
+        $this->assertSame($bundle->id, $cards['Polo + Jeans']['id']);
     }
 
-    /* Coupons by channel --------------------------------------------------- */
+    /* Coupons: online store only ------------------------------------------- */
 
-    public function test_coupons_work_where_they_are_allowed_and_skip_deal_items(): void
+    public function test_coupons_are_online_only_and_skip_deal_items(): void
     {
-        $bundle = $this->bundle();
-        Coupon::create(['code' => 'TILL10', 'type' => 'percent', 'value' => 10, 'channel' => 'pos']);
-        Coupon::create(['code' => 'WEB10', 'type' => 'percent', 'value' => 10, 'channel' => 'online']);
+        $this->bundle();
+        Coupon::create(['code' => 'WEB10', 'type' => 'percent', 'value' => 10]);
 
-        // POS: 10% off the tee only (the bundle is already discounted).
-        $result = $this->ringUp([$this->polo->id => 1, $this->jeans->id => 1, $this->tee->id => 1], [$bundle->id], 'TILL10', pay: 2999 + 900);
-        $this->assertTrue($result['ok'], $result['message'] ?? '');
-        $sale = Sale::query()->findOrFail($result['sale']['id']);
-        $this->assertEquals(100, (float) $sale->coupon_discount);
-        $this->assertSame('TILL10', $sale->coupon_code);
-        $this->assertSame(1, Coupon::query()->where('code', 'TILL10')->value('used_count'));
-
-        // Returns give back what each line was really charged: the coupon only touched the tee.
-        $items = $sale->items()->get();
-        $bundleIds = $items->whereNotNull('deal_id')->pluck('id');
-        $teeLine = $items->firstWhere('product_variant_id', $this->tee->id);
-        $returns = app(SaleReturnService::class);
-        $this->assertEquals(2999, (float) $returns->create($sale, $bundleIds->mapWithKeys(fn ($id) => [$id => 1])->all(), 'cash', $this->drawer->id)->total_amount);
-        $this->assertEquals(900, (float) $returns->create($sale->fresh(), [$teeLine->id => 1], 'cash', $this->drawer->id)->total_amount);
-
-        // An online-only code is refused at the till.
-        $this->assertStringContainsString('only works in the online store', $this->ringUp([$this->tee->id => 1], [], 'WEB10', pay: 900)['message']);
-
-        // Online: the POS code is refused, and a bag that is all deal gets nothing from a coupon.
+        // A bag that is all deal gets nothing from a coupon.
         $cart = app(Cart::class);
         $cart->add($this->polo->id, 1);
         $cart->add($this->jeans->id, 1);
         $this->assertEquals(1299, $cart->summary()['deal_saving']);
 
-        foreach (['TILL10' => 'only works in our shops', 'WEB10' => 'already in a deal'] as $code => $why) {
-            try {
-                $cart->applyCoupon($code);
-                $this->fail("{$code} was accepted.");
-            } catch (BusinessException $e) {
-                $this->assertStringContainsString($why, $e->getMessage());
-            }
+        try {
+            $cart->applyCoupon('WEB10');
+            $this->fail('A coupon discounted deal items.');
+        } catch (BusinessException $e) {
+            $this->assertStringContainsString('already in a deal', $e->getMessage());
         }
+
+        // With a tee outside the deal, the coupon takes 10% off the tee only.
+        $cart->add($this->tee->id, 1);
+        $cart->applyCoupon('WEB10');
+        $order = app(OrderService::class)->place(['name' => 'Zara', 'phone' => '0321 9998877', 'address' => 'House 1', 'city' => 'Lahore', 'payment_method' => 'cod']);
+        $this->assertEquals(100, (float) $order->discount);
+        $this->assertEquals(2999 + 900, (float) $order->total);
+
+        // On the invoice, returns give back what each line was really charged.
+        app(OrderService::class)->confirm($order, $this->main->id);
+        $sale = $order->fresh()->sale;
+        $this->assertSame('WEB10', $sale->coupon_code);
+        $items = $sale->items()->get();
+        $returns = app(SaleReturnService::class);
+        $this->assertEquals(2999, (float) $returns->create($sale, $items->whereNotNull('deal_id')->mapWithKeys(fn ($i) => [$i->id => 1])->all(), 'ledger')->total_amount);
+        $this->assertEquals(900, (float) $returns->create($sale->fresh(), [$items->firstWhere('product_variant_id', $this->tee->id)->id => 1], 'ledger')->total_amount);
     }
 
     /* Online deals --------------------------------------------------------- */
@@ -387,7 +392,7 @@ class DealsCodReserveTest extends TestCase
             ->call('save')->assertHasNoErrors();
         $this->assertSame($cashier->id, Deal::query()->where('name', 'Tees 2+1')->value('created_by'));
 
-        Volt::test('app.coupons')->call('create')->set('form.code', 'till50')->set('form.type', 'fixed')->set('form.value', 50)->set('form.channel', 'pos')->call('save')->assertHasNoErrors();
+        Volt::test('app.coupons')->call('create')->set('form.code', 'till50')->set('form.type', 'fixed')->set('form.value', 50)->call('save')->assertHasNoErrors();
         $this->assertSame($cashier->id, Coupon::query()->where('code', 'TILL50')->value('created_by'));
 
         // Confirm from their own branch only.

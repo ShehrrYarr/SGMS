@@ -19,7 +19,7 @@ new #[Layout('layouts.app')] #[Title('Coupons')] class extends Component {
 
     protected function resetForm(): void
     {
-        $this->form = ['id' => null, 'code' => '', 'type' => 'percent', 'channel' => 'both', 'value' => '', 'min_order' => '', 'max_discount' => '', 'starts_at' => '', 'expires_at' => '', 'usage_limit' => '', 'is_active' => true];
+        $this->form = ['id' => null, 'code' => '', 'type' => 'percent', 'value' => '', 'min_order' => '', 'max_discount' => '', 'starts_at' => '', 'expires_at' => '', 'usage_limit' => '', 'is_active' => true];
     }
 
     public function create(): void
@@ -36,7 +36,6 @@ new #[Layout('layouts.app')] #[Title('Coupons')] class extends Component {
             'id' => $coupon->id,
             'code' => $coupon->code,
             'type' => $coupon->type,
-            'channel' => $coupon->channel,
             'value' => (float) $coupon->value,
             'min_order' => (float) $coupon->min_order ?: '',
             'max_discount' => $coupon->max_discount !== null ? (float) $coupon->max_discount : '',
@@ -56,7 +55,6 @@ new #[Layout('layouts.app')] #[Title('Coupons')] class extends Component {
         $this->validate([
             'form.code' => ['required', 'string', 'max:40', 'regex:/^[A-Z0-9_-]+$/', Rule::unique('coupons', 'code')->where('tenant_id', tenant_id())->ignore($this->form['id'])],
             'form.type' => ['required', Rule::in(array_keys(Coupon::TYPES))],
-            'form.channel' => ['required', Rule::in(array_keys(Coupon::CHANNELS))],
             'form.value' => ['required', 'numeric', 'min:1', $this->form['type'] === 'percent' ? 'max:90' : 'max:1000000'],
             'form.min_order' => ['nullable', 'numeric', 'min:0'],
             'form.max_discount' => ['nullable', 'numeric', 'min:0'],
@@ -98,15 +96,14 @@ new #[Layout('layouts.app')] #[Title('Coupons')] class extends Component {
     {
         return [
             'coupons' => Coupon::query()->with(['updater:id,name', 'creator:id,name'])
-                ->withSum(['orders as online_given' => fn ($q) => $q->where('status', '!=', 'cancelled')], 'discount')
-                ->withSum(['sales as sales_given' => fn ($q) => $q->where('channel', 'pos')], 'coupon_discount')
+                ->withSum(['orders as discount_given' => fn ($q) => $q->where('status', '!=', 'cancelled')], 'discount')
                 ->latest()->get(),
         ];
     }
 }; ?>
 
 <div>
-    <x-page-header title="Coupons" subtitle="Discount codes for the online store and the POS. They only discount items that are not already in a deal.">
+    <x-page-header title="Coupons" subtitle="Discount codes shoppers enter in the online store's bag or checkout. They only discount items that are not already in a deal.">
         <x-slot:actions>
             <button type="button" class="btn btn-primary" wire:click="create"><i class="ri-add-line me-1"></i>New coupon</button>
         </x-slot:actions>
@@ -115,7 +112,7 @@ new #[Layout('layouts.app')] #[Title('Coupons')] class extends Component {
     <div class="card">
         <div class="table-responsive">
             <table class="table table-hover align-middle mb-0 table-stack">
-                <thead class="table-light"><tr><th>Code</th><th>Discount</th><th>Conditions</th><th>Where</th><th>Valid</th><th class="text-center">Used</th><th class="text-end">Given</th><th>Status</th><th></th></tr></thead>
+                <thead class="table-light"><tr><th>Code</th><th>Discount</th><th>Conditions</th><th>Valid</th><th class="text-center">Used</th><th class="text-end">Given</th><th>Status</th><th></th></tr></thead>
                 <tbody>
                     @forelse ($coupons as $coupon)
                         @php($problem = $coupon->problemFor(PHP_FLOAT_MAX))
@@ -126,12 +123,11 @@ new #[Layout('layouts.app')] #[Title('Coupons')] class extends Component {
                             </td>
                             <td data-label="Discount">{{ $coupon->label }}@if ($coupon->type === 'percent' && $coupon->max_discount)<div class="small text-muted">up to {{ money($coupon->max_discount, decimals: 0) }}</div>@endif</td>
                             <td data-label="Conditions" class="small">{{ (float) $coupon->min_order > 0 ? 'Orders over '.money($coupon->min_order, decimals: 0) : 'Any order' }}</td>
-                            <td data-label="Where" class="small text-nowrap">{{ ['both' => 'Online + POS', 'online' => 'Online', 'pos' => 'POS'][$coupon->channel] ?? $coupon->channel }}</td>
                             <td data-label="Valid" class="small">
                                 {{ $coupon->starts_at?->format('d M Y') ?? 'Now' }} to {{ $coupon->expires_at?->format('d M Y') ?? 'no end' }}
                             </td>
                             <td data-label="Used" class="text-md-center">{{ $coupon->used_count }}{{ $coupon->usage_limit ? ' / '.$coupon->usage_limit : '' }}</td>
-                            <td data-label="Given" class="text-end tabular-nums" title="Online orders (not cancelled) plus POS bills">{{ money((float) $coupon->sales_given + (float) $coupon->online_given) }}</td>
+                            <td data-label="Given" class="text-end tabular-nums">{{ money($coupon->discount_given ?? 0) }}</td>
                             <td data-label="Status">
                                 @if (! $coupon->is_active)
                                     <x-status-badge status="inactive" label="Off" />
@@ -150,7 +146,7 @@ new #[Layout('layouts.app')] #[Title('Coupons')] class extends Component {
                             </td>
                         </tr>
                     @empty
-                        <tr><td colspan="9"><x-empty-state icon="ri-coupon-3-line" title="No coupons yet" text="Create a code such as EID20 for 20% off, or WELCOME500 for Rs. 500 off a first order." /></td></tr>
+                        <tr><td colspan="8"><x-empty-state icon="ri-coupon-3-line" title="No coupons yet" text="Create a code such as EID20 for 20% off, or WELCOME500 for Rs. 500 off a first order." /></td></tr>
                     @endforelse
                 </tbody>
             </table>
@@ -163,10 +159,6 @@ new #[Layout('layouts.app')] #[Title('Coupons')] class extends Component {
                 <label class="form-label">Code</label>
                 <input wire:model="form.code" class="form-control font-monospace text-uppercase @error('form.code') is-invalid @enderror" placeholder="EID20" autocomplete="off">
                 @error('form.code')<div class="invalid-feedback">{{ $message }}</div>@enderror
-            </div>
-            <div class="col-sm-6">
-                <label class="form-label">Works in</label>
-                <select wire:model="form.channel" class="form-select">@foreach (Coupon::CHANNELS as $key => $label)<option value="{{ $key }}">{{ $label }}</option>@endforeach</select>
             </div>
             <div class="col-sm-6">
                 <label class="form-label">Type</label>

@@ -163,19 +163,23 @@ the transfer receipt uploaded before it can be placed.
   and the next deal is tried on the pieces left. The bag, checkout, order page
   and the store's *Deals* page (`/{shop}/deals`, linked in the menu while a
   deal runs) show it; product cards and pages carry a deal badge.
-- **At the POS** the cashier picks deals with the *Deals* button; the picker
-  shows what each live deal would save on the cart. Lines with their own
-  discount are left out of deals. Checkout works the deal out again on the
-  server.
+- **At the POS**, bundles, buy X get Y and multi-buys are **deal cards**: first
+  in the grid on *All*, and on their own under the *Deals* chip. Tapping a card
+  opens a popup with one step per piece: pick the product (when the slot covers
+  several), then its colour × size, or scan the tag; *Same as last piece*
+  repeats a pick. The finished set goes into the cart as one block (deal price,
+  its pieces, a quantity for more sets, remove). Pieces are always charged at
+  retail price. Percent / amount off deals have no card: they apply to matching
+  loose lines by themselves (lines with their own discount are left out).
+  Checkout works every set out again on the server (`DealEngine::set()`).
 - Deal savings are line discounts on the invoice (`sale_items.deal_id`,
   `deal_group`, `deal_name`). Pieces sold together in a bundle, buy X get Y or
   multi-buy share a `deal_group` and can only be returned together, for what
   they were sold at. Per-piece discounts return piece by piece.
 
-**Coupons** work online, at the POS, or both (POS: the coupon field under the
-cart). A coupon only discounts items that are not already in a deal; its
-minimum spend is checked on the bill after deals. On returns the coupon is
-taken back only from the lines it discounted.
+**Coupons** are for the online store only. A coupon only discounts items that
+are not already in a deal; its minimum spend is checked on the bag after deals.
+On returns the coupon is taken back only from the lines it discounted.
 
 **Themes** (`app/Support/Store/Themes.php`, views in
 `resources/views/store/themes/{key}`, styles in `public/store/themes/{key}.css`):
@@ -195,7 +199,7 @@ used: `.claude/skills/frontend-design` (Anthropic) and
 
 The demo seed opens the Urban Garments store with eight products (a generated
 illustration per colour, size charts), three banners, coupons `WELCOME10`
-(online), `EID500` (both) and `SHOP200` (POS), four deals (Polo + Jeans bundle,
+and `EID500`, four deals (Polo + Jeans bundle,
 tees buy 2 get 1, any 2 trousers for Rs. 4,500, Rs. 500 off hoodies at the
 POS), an advance-payment-only kurta, two shirts of each size kept for the shop,
 and five online orders at different stages (prepaid ones with a receipt).

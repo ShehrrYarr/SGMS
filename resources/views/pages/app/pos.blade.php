@@ -2,7 +2,7 @@
 
 use App\Exceptions\BusinessException;
 use App\Models\Branch;
-use App\Models\Coupon;
+use App\Models\Deal;
 use App\Models\Customer;
 use App\Models\PaymentAccount;
 use App\Models\Product;
@@ -108,10 +108,9 @@ new #[Layout('layouts.pos')] #[Title('POS Terminal')] class extends Component {
     }
 
     /**
-     * Deals and coupon for the current cart: what the deals the cashier
-     * picked save, what every live POS deal would save on its own (for the
-     * deal picker), and the coupon discount. The till shows these numbers;
-     * checkout works them out again.
+     * Price cuts that apply by themselves at the POS (percent / amount off
+     * deals) on the loose cart lines. Deal sets are priced on the till from
+     * their card; checkout works everything out again.
      */
     #[Renderless]
     public function pricing(array $payload, DealEngine $engine): array
@@ -122,55 +121,63 @@ new #[Layout('layouts.pos')] #[Title('POS Terminal')] class extends Component {
             'items.*.quantity' => ['required', 'integer', 'min:1', 'max:100000'],
             'items.*.unit_price' => ['required', 'numeric', 'min:0'],
             'items.*.discount' => ['nullable', 'numeric', 'min:0'],
-            'deal_ids' => ['array', 'max:20'],
-            'deal_ids.*' => ['integer'],
-            'coupon_code' => ['nullable', 'string', 'max:40'],
         ]);
 
         if ($validator->fails()) {
             return ['ok' => false, 'message' => $validator->errors()->first()];
         }
 
-        $lines = $this->dealLines($payload['items'] ?? []);
-        $live = $engine->liveDeals('pos');
-        $chosen = $live->whereIn('id', array_map('intval', $payload['deal_ids'] ?? []));
-        $priced = $engine->apply($lines, $chosen);
-        $preview = $engine->preview($lines, $live);
-
-        $subtotal = round_money(collect($lines)->sum(fn ($l) => $l['unit_price'] * $l['quantity'] - $l['discount']));
-        $afterDeals = round_money($subtotal - $priced['saving']);
-        $outside = round_money(collect($priced['lines'])->whereNull('deal_id')->sum(fn ($l) => $l['unit_price'] * $l['quantity'] - $l['discount']));
-        $coupon = null;
-        $couponError = null;
-        $code = strtoupper(trim((string) ($payload['coupon_code'] ?? '')));
-
-        if ($code !== '') {
-            $found = Coupon::query()->where('code', $code)->first();
-
-            try {
-                $discount = $found ? $found->quote($afterDeals, $outside, 'pos') : throw new BusinessException("Coupon {$code} does not exist.");
-                $coupon = ['code' => $found->code, 'label' => $found->label, 'discount' => $discount];
-            } catch (BusinessException $e) {
-                $couponError = $e->getMessage();
-            }
-        }
+        $priced = $engine->apply($this->dealLines($payload['items'] ?? []), $this->autoDeals($engine));
 
         return [
             'ok' => true,
             'saving' => $priced['saving'],
             'applied' => $priced['applied'],
-            // variant id => name of the deal its pieces went into
-            'tags' => collect($priced['lines'])->whereNotNull('deal_id')->groupBy('key')->map(fn ($l) => $l->first()['deal_name']),
-            'options' => $live->map(fn ($deal) => [
+            // variant id => deal name and the discount it gives on that line
+            'lines' => collect($priced['lines'])->whereNotNull('deal_id')->groupBy('key')
+                ->map(fn ($l) => ['name' => $l->first()['deal_name'], 'discount' => round_money($l->sum('discount'))]),
+        ];
+    }
+
+    /** Live POS deals that cut prices by themselves (no card). */
+    protected function autoDeals(DealEngine $engine)
+    {
+        return $engine->liveDeals('pos')->reject(fn (Deal $deal) => $deal->isSet())->values();
+    }
+
+    /**
+     * Deal cards for the POS grid: one step per piece of a set, each with
+     * the products that can fill it (categories expanded).
+     */
+    protected function dealCards(DealEngine $engine): array
+    {
+        $categories = collect(Catalog::categories())->pluck('name', 'id');
+        $names = Product::query()->pluck('name', 'id');
+
+        return $engine->liveDeals('pos')->filter(fn (Deal $deal) => $deal->isSet())->map(function (Deal $deal) use ($categories, $names) {
+            $products = [];
+            $hints = [];
+
+            $steps = array_map(function ($part) use (&$products, &$hints, $categories, $names) {
+                $products[$part->id] ??= Deal::partProductIds($part);
+                $hints[$part->id] ??= collect($part->category_ids ?? [])->map(fn ($id) => isset($categories[(int) $id]) ? 'any '.$categories[(int) $id] : null)
+                    ->merge(collect($part->product_ids ?? [])->map(fn ($id) => $names[(int) $id] ?? null))
+                    ->filter()->implode(', ');
+
+                return ['products' => $products[$part->id], 'hint' => $hints[$part->id]];
+            }, $deal->slots());
+
+            return [
                 'id' => $deal->id,
                 'name' => $deal->name,
                 'offer' => $deal->offer,
-                'saving' => $preview[$deal->id]['saving'] ?? 0,
-                'times' => $preview[$deal->id]['times'] ?? 0,
-            ])->sortByDesc('saving')->values(),
-            'coupon' => $coupon,
-            'coupon_error' => $couponError,
-        ];
+                'type' => $deal->type,
+                'price' => $deal->price !== null ? (float) $deal->price : null,
+                'free' => (int) $deal->get_qty,
+                'max' => $deal->max_per_bill,
+                'steps' => $steps,
+            ];
+        })->values()->all();
     }
 
     /** POS cart lines for the deal engine. Lines with their own discount stay out of deals. */
@@ -192,14 +199,16 @@ new #[Layout('layouts.pos')] #[Title('POS Terminal')] class extends Component {
         $user = auth('web')->user();
 
         $validator = Validator::make($payload, [
-            'items' => ['required', 'array', 'min:1', 'max:300'],
+            'items' => ['array', 'max:300'],
             'items.*.variant_id' => ['required', 'integer'],
             'items.*.quantity' => ['required', 'integer', 'min:1', 'max:100000'],
             'items.*.unit_price' => ['required', 'numeric', 'min:0'],
             'items.*.discount' => ['nullable', 'numeric', 'min:0'],
-            'deal_ids' => ['array', 'max:20'],
-            'deal_ids.*' => ['integer'],
-            'coupon_code' => ['nullable', 'string', 'max:40'],
+            'deal_sets' => ['array', 'max:50'],
+            'deal_sets.*.deal_id' => ['required', 'integer'],
+            'deal_sets.*.pieces' => ['required', 'array', 'min:1', 'max:60'],
+            'deal_sets.*.pieces.*' => ['integer'],
+            'deal_sets.*.qty' => ['required', 'integer', 'min:1', 'max:100'],
             'customer_id' => ['nullable', 'integer'],
             'discount' => ['nullable', 'numeric', 'min:0'],
             'apply_tax' => ['boolean'],
@@ -214,6 +223,13 @@ new #[Layout('layouts.pos')] #[Title('POS Terminal')] class extends Component {
             return ['ok' => false, 'message' => $validator->errors()->first()];
         }
 
+        $items = $payload['items'] ?? [];
+        $sets = $payload['deal_sets'] ?? [];
+
+        if (! $items && ! $sets) {
+            return ['ok' => false, 'message' => 'The cart is empty.'];
+        }
+
         $usable = PaymentAccount::query()->active()->usableAt($this->branchId)->pluck('id')->all();
 
         foreach ($payload['payments'] ?? [] as $payment) {
@@ -224,9 +240,9 @@ new #[Layout('layouts.pos')] #[Title('POS Terminal')] class extends Component {
 
         // Cashiers may sell at retail or wholesale price only; managers can override.
         if (! $user->canManage()) {
-            $prices = ProductVariant::query()->whereIn('id', collect($payload['items'])->pluck('variant_id'))->get(['id', 'retail_price', 'wholesale_price'])->keyBy('id');
+            $prices = ProductVariant::query()->whereIn('id', collect($items)->pluck('variant_id'))->get(['id', 'retail_price', 'wholesale_price'])->keyBy('id');
 
-            foreach ($payload['items'] as $item) {
+            foreach ($items as $item) {
                 $variant = $prices->get($item['variant_id']);
                 $allowed = $variant ? [(float) $variant->retail_price, (float) $variant->wholesale_price] : [];
 
@@ -236,23 +252,32 @@ new #[Layout('layouts.pos')] #[Title('POS Terminal')] class extends Component {
             }
         }
 
-        // Deals the cashier picked, worked out again here. A deal that ended
-        // since it was picked stops the sale so the till can show the new total.
-        $wanted = array_unique(array_map('intval', $payload['deal_ids'] ?? []));
-        $deals = $engine->liveDeals('pos')->whereIn('id', $wanted);
-
-        if ($deals->count() !== count($wanted)) {
-            return ['ok' => false, 'message' => 'A deal on this bill has ended or was switched off. Open Deals to update the bill.'];
-        }
-
-        $items = $wanted ? $engine->apply($this->dealLines($payload['items']), $deals)['lines'] : $payload['items'];
-
         try {
+            // Price cuts that apply by themselves on the loose lines, then each
+            // deal set as the cashier built it (every set is its own deal group).
+            $lines = $engine->apply($this->dealLines($items), $this->autoDeals($engine))['lines'];
+            $cards = $engine->liveDeals('pos')->filter(fn (Deal $deal) => $deal->isSet())->keyBy('id');
+            $group = 0;
+            $sold = [];
+
+            foreach ($sets as $set) {
+                $deal = $cards->get((int) $set['deal_id'])
+                    ?? throw new BusinessException('A deal on this bill has ended or was switched off. Remove it and add it again.');
+                $sold[$deal->id] = ($sold[$deal->id] ?? 0) + (int) $set['qty'];
+
+                if ($deal->max_per_bill && $sold[$deal->id] > $deal->max_per_bill) {
+                    throw new BusinessException("\"{$deal->name}\" can be sold {$deal->max_per_bill} ".($deal->max_per_bill === 1 ? 'time' : 'times').' per bill.');
+                }
+
+                for ($n = 0; $n < (int) $set['qty']; $n++) {
+                    array_push($lines, ...$engine->set($deal, $set['pieces'], ++$group));
+                }
+            }
+
             $sale = $sales->create([
                 'branch_id' => $this->branchId,
                 'customer_id' => $payload['customer_id'] ?? null,
-                'items' => $items,
-                'coupon_code' => $payload['coupon_code'] ?? null,
+                'items' => $lines,
                 'discount' => $payload['discount'] ?? 0,
                 'tax_rate' => ! empty($payload['apply_tax']) ? (float) tenant()->tax_rate : 0,
                 'payments' => $payload['payments'] ?? [],
@@ -335,8 +360,8 @@ new #[Layout('layouts.pos')] #[Title('POS Terminal')] class extends Component {
                 'storageKey' => 'sgms-pos-'.$tenant->id.'-'.$this->branchId,
                 'canEditPrice' => $user->canManage(),
                 'autoPrint' => (bool) $tenant->setting('auto_print', true),
-                'dealCount' => \App\Models\Deal::query()->live()->on('pos')->count(),
-                'hasCoupons' => Coupon::query()->where('is_active', true)->whereIn('channel', ['both', 'pos'])->exists(),
+                'deals' => $this->dealCards(app(DealEngine::class)),
+                'autoDeals' => $this->autoDeals(app(DealEngine::class))->count(),
                 'categories' => Catalog::categories(),
                 'colors' => Catalog::colors(),
                 'sizes' => Catalog::sizes(),
@@ -420,6 +445,9 @@ new #[Layout('layouts.pos')] #[Title('POS Terminal')] class extends Component {
 
                 <div class="chip-row">
                     <button type="button" class="chip" :class="{ active: !category }" x-on:click="category = null">All</button>
+                    <template x-if="config.deals.length">
+                        <button type="button" class="chip chip-deals" :class="{ active: category === 'deals' }" x-on:click="category = category === 'deals' ? null : 'deals'"><i class="ri-gift-line"></i>Deals</button>
+                    </template>
                     <template x-for="c in config.categories" :key="c.id">
                         <button type="button" class="chip" :class="{ active: category === c.id }" x-on:click="category = category === c.id ? null : c.id" x-text="c.name"></button>
                     </template>
@@ -451,6 +479,23 @@ new #[Layout('layouts.pos')] #[Title('POS Terminal')] class extends Component {
                 </div>
 
                 <div class="pos-grid" x-show="!loading" x-cloak>
+                    <template x-for="d in visibleDeals" :key="'deal' + d.id">
+                        <button type="button" class="pos-product pos-deal" :class="{ 'is-out': !dealAvailable(d) }" x-on:click="openDeal(d)">
+                            <div class="pos-thumb">
+                                <template x-if="dealImage(d)"><img :src="dealImage(d)" :alt="d.name" loading="lazy"></template>
+                                <template x-if="!dealImage(d)"><span class="initials"><i class="ri-gift-line"></i></span></template>
+                                <span class="badge deal-badge"><i class="ri-gift-line me-1"></i>Deal</span>
+                                <span class="badge stock-badge bg-light text-body" x-text="d.steps.length + ' pcs'"></span>
+                            </div>
+                            <div class="info">
+                                <div class="name text-truncate-2" x-text="d.name"></div>
+                                <div class="d-flex flex-wrap justify-content-between align-items-baseline column-gap-2 mt-1">
+                                    <span class="price text-nowrap text-success" x-text="dealPriceLabel(d)"></span>
+                                    <small class="text-muted" x-text="dealAvailable(d) ? 'Tap to build' : 'Out of stock'"></small>
+                                </div>
+                            </div>
+                        </button>
+                    </template>
                     <template x-for="p in visible" :key="p.id">
                         <button type="button" class="pos-product" :class="{ 'is-out': stockOf(p) <= 0 }" x-on:click="openProduct(p)">
                             <div class="pos-thumb">
@@ -469,7 +514,7 @@ new #[Layout('layouts.pos')] #[Title('POS Terminal')] class extends Component {
                     </template>
                 </div>
 
-                <div x-show="!loading && filtered.length === 0" x-cloak>
+                <div x-show="!loading && filtered.length === 0 && visibleDeals.length === 0" x-cloak>
                     <x-empty-state icon="ri-search-eye-line" title="No products match">
                         <div class="small mt-1">Press <kbd>Enter</kbd> to look up a barcode on the server.</div>
                     </x-empty-state>
@@ -529,6 +574,36 @@ new #[Layout('layouts.pos')] #[Title('POS Terminal')] class extends Component {
             </div>
 
             <div class="pos-cart-items">
+                <template x-for="set in dealSets" :key="set.key">
+                    <div class="cart-line cart-deal">
+                        <span class="deal-icon"><i class="ri-gift-line"></i></span>
+                        <div class="flex-grow-1 min-w-0">
+                            <div class="d-flex gap-2">
+                                <div class="fw-semibold text-truncate flex-grow-1" x-text="set.name"></div>
+                                <button type="button" class="btn btn-sm p-0 text-danger" x-on:click="removeSet(set)" title="Remove deal"><i class="ri-delete-bin-6-line"></i></button>
+                            </div>
+                            <ul class="deal-pieces">
+                                <template x-for="(pc, i) in set.pieces" :key="i">
+                                    <li>
+                                        <span class="color-dot" :style="'background:' + (pc.hex || '#e5e7eb')"></span>
+                                        <span class="text-truncate" x-text="pc.name + ' · ' + pc.variant"></span>
+                                        <span class="ms-auto text-success fw-semibold" x-show="freeIndexes(set).includes(i)">Free</span>
+                                    </li>
+                                </template>
+                            </ul>
+                            <div class="d-flex align-items-center gap-2 mt-2 flex-wrap">
+                                <div class="qty-stepper" title="Number of sets">
+                                    <button type="button" x-on:click="decSet(set)"><i class="ri-subtract-line"></i></button>
+                                    <input type="number" min="1" :value="set.qty" x-on:change="changeSetQty(set, parseInt($event.target.value, 10) || 0)">
+                                    <button type="button" x-on:click="incSet(set)"><i class="ri-add-line"></i></button>
+                                </div>
+                                <span class="small text-muted" x-show="setNormal(set) > setTotal(set)"><s x-text="money(setNormal(set) * set.qty)"></s></span>
+                                <div class="ms-auto fw-semibold tabular-nums text-success" x-text="money(setTotal(set) * set.qty)"></div>
+                            </div>
+                        </div>
+                    </div>
+                </template>
+
                 <template x-for="line in cart" :key="line.id">
                     <div class="cart-line" :class="{ 'bg-primary-subtle rounded-3': lastAdded === line.id }" style="transition: background .4s">
                         <span class="color-dot mt-1" :style="'background:' + (line.hex || '#e5e7eb')"></span>
@@ -538,11 +613,8 @@ new #[Layout('layouts.pos')] #[Title('POS Terminal')] class extends Component {
                                 <button type="button" class="btn btn-sm p-0 text-danger" x-on:click="remove(line)" title="Remove"><i class="ri-delete-bin-6-line"></i></button>
                             </div>
                             <small class="text-muted d-block" x-text="line.variant + ' · ' + line.sku"></small>
-                            <template x-if="dealTag(line)">
-                                <span class="badge bg-success-subtle text-success mt-1"><i class="ri-price-tag-3-line me-1"></i><span x-text="dealTag(line)"></span></span>
-                            </template>
-                            <template x-if="dealIds.length && Number(line.discount) > 0">
-                                <small class="text-muted d-block">Has its own discount, so it is not counted in deals</small>
+                            <template x-if="autoTag(line)">
+                                <span class="badge bg-success-subtle text-success mt-1"><i class="ri-price-tag-3-line me-1"></i><span x-text="autoTag(line).name + ' · -' + money(autoTag(line).discount)"></span></span>
                             </template>
                             <div class="d-flex align-items-center gap-2 mt-2 flex-wrap">
                                 <div class="qty-stepper">
@@ -568,10 +640,10 @@ new #[Layout('layouts.pos')] #[Title('POS Terminal')] class extends Component {
                     </div>
                 </template>
 
-                <div x-show="!cart.length" class="text-center text-muted py-5">
+                <div x-show="!hasItems" class="text-center text-muted py-5">
                     <i class="ri-shopping-basket-2-line" style="font-size: 3rem; opacity: .35"></i>
                     <div class="fw-medium mt-2">Cart is empty</div>
-                    <small>Scan a barcode or tap a product</small>
+                    <small>Scan a barcode, tap a product or a deal</small>
                 </div>
             </div>
 
@@ -580,17 +652,6 @@ new #[Layout('layouts.pos')] #[Title('POS Terminal')] class extends Component {
                     <div class="row-line"><span class="text-muted">Subtotal</span><span class="tabular-nums" x-text="money(subtotal)"></span></div>
                     <template x-for="d in appliedDeals" :key="'ad' + d.deal_id">
                         <div class="row-line text-success"><span class="text-truncate"><i class="ri-price-tag-3-line me-1"></i><span x-text="d.name + (d.times > 1 ? ' ×' + d.times : '')"></span></span><span class="tabular-nums" x-text="'-' + money(d.saving)"></span></div>
-                    </template>
-                    <div class="row-line" x-show="dealIds.length && !appliedDeals.length && !pricingBusy" x-cloak><span class="small text-warning">The picked deal does not fit this cart yet</span><span></span></div>
-                    <template x-if="couponCode">
-                        <div class="row-line" :class="coupon ? 'text-success' : 'text-danger'">
-                            <span class="d-flex align-items-center gap-1 min-w-0">
-                                <i class="ri-coupon-3-line"></i><span class="font-monospace" x-text="couponCode"></span>
-                                <small class="text-truncate" x-text="coupon ? coupon.label : (couponError || 'Checking…')"></small>
-                                <button type="button" class="btn btn-sm p-0 text-danger" x-on:click="removeCoupon()" title="Remove coupon"><i class="ri-close-circle-line"></i></button>
-                            </span>
-                            <span class="tabular-nums" x-show="coupon" x-text="'-' + money(couponDiscount)"></span>
-                        </div>
                     </template>
                     <div class="row-line align-items-center">
                         <span class="text-muted d-flex align-items-center gap-2">Discount
@@ -612,20 +673,10 @@ new #[Layout('layouts.pos')] #[Title('POS Terminal')] class extends Component {
                     </template>
                     <div class="row-line grand"><span>Total</span><span class="tabular-nums" x-text="money(payable)"></span></div>
                 </div>
-                <div class="d-flex gap-2 mt-3" x-show="config.dealCount || config.hasCoupons || dealIds.length || couponCode" x-cloak>
-                    <button type="button" class="btn btn-light-success btn-sm flex-shrink-0 text-nowrap d-inline-flex align-items-center gap-1" x-show="config.dealCount || dealIds.length" x-on:click="openDeals()" :disabled="!cart.length">
-                        <i class="ri-gift-line"></i>Deals
-                        <span class="badge rounded-pill bg-success" x-show="qualifyingDeals" x-text="qualifyingDeals"></span>
-                    </button>
-                    <form class="input-group input-group-sm flex-grow-1" style="min-width: 0" x-show="!couponCode" x-on:submit.prevent="applyCoupon()">
-                        <input type="text" class="form-control text-uppercase font-monospace" placeholder="Coupon code" x-model="couponInput" :disabled="!cart.length" aria-label="Coupon code" autocomplete="off">
-                        <button type="submit" class="btn btn-light border" :disabled="!cart.length || !couponInput.trim()">Apply</button>
-                    </form>
-                </div>
-                <div class="d-flex gap-2 mt-2">
-                    <button type="button" class="btn btn-light-warning px-3" x-on:click="hold()" :disabled="!cart.length" title="Hold cart"><i class="ri-pause-line"></i></button>
-                    <button type="button" class="btn btn-light-danger px-3" x-on:click="clearCart()" :disabled="!cart.length" title="Clear cart"><i class="ri-delete-bin-line"></i></button>
-                    <button type="button" class="btn btn-primary pos-pay-btn flex-grow-1" x-on:click="openCheckout()" :disabled="!cart.length">
+                <div class="d-flex gap-2 mt-3">
+                    <button type="button" class="btn btn-light-warning px-3" x-on:click="hold()" :disabled="!hasItems" title="Hold cart"><i class="ri-pause-line"></i></button>
+                    <button type="button" class="btn btn-light-danger px-3" x-on:click="clearCart()" :disabled="!hasItems" title="Clear cart"><i class="ri-delete-bin-line"></i></button>
+                    <button type="button" class="btn btn-primary pos-pay-btn flex-grow-1" x-on:click="openCheckout()" :disabled="!hasItems">
                         <i class="ri-secure-payment-line me-1"></i>Pay <span x-text="money(payable)"></span>
                     </button>
                 </div>
@@ -641,7 +692,7 @@ new #[Layout('layouts.pos')] #[Title('POS Terminal')] class extends Component {
             <small class="opacity-75" x-text="customer ? customer.label : 'Walk-in'"></small>
         </div>
         <span class="fw-bold fs-5 tabular-nums" x-text="money(payable)"></span>
-        <button type="button" class="btn btn-light btn-sm fw-semibold" x-on:click.stop="openCheckout()" :disabled="!cart.length">Pay</button>
+        <button type="button" class="btn btn-light btn-sm fw-semibold" x-on:click.stop="openCheckout()" :disabled="!hasItems">Pay</button>
     </div>
 
     {{-- ================= Variant picker (colour x size matrix) ================= --}}
@@ -809,43 +860,134 @@ new #[Layout('layouts.pos')] #[Title('POS Terminal')] class extends Component {
         </div>
     </div>
 
-    {{-- ================= Deals picker ================= --}}
-    <div class="sgms-modal" x-show="dealsOpen" x-cloak>
-        <div class="sgms-modal-backdrop" x-on:click="dealsOpen = false"></div>
-        <div class="modal modal-sheet show" style="display:block" x-on:mousedown.self="dealsOpen = false">
-            <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">
-                <div class="modal-content">
-                    <div class="modal-header position-relative">
-                        <div>
-                            <h5 class="modal-title fw-semibold">Deals</h5>
-                            <small class="text-muted">Tick the deals for this bill. Savings are worked out on the items in the cart.</small>
+    {{-- ================= Deal builder: one step per piece ================= --}}
+    <div class="sgms-modal" x-show="dealPick" x-cloak>
+        <div class="sgms-modal-backdrop" x-on:click="closeDeal()"></div>
+        <div class="modal modal-sheet show" style="display:block" x-on:mousedown.self="closeDeal()">
+            <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable modal-lg">
+                <template x-if="dealPick">
+                    <div class="modal-content">
+                        <div class="modal-header position-relative">
+                            <div class="min-w-0">
+                                <h5 class="modal-title fw-semibold text-truncate"><i class="ri-gift-line text-success me-1"></i><span x-text="dealPick.deal.name"></span></h5>
+                                <small class="text-muted">
+                                    <span x-text="dealPick.deal.offer"></span> ·
+                                    <span x-text="dealPick.phase === 'summary' ? 'Check and add' : 'Piece ' + (dealPick.step + 1) + ' of ' + dealPick.deal.steps.length"></span>
+                                </small>
+                            </div>
+                            <button type="button" class="btn-close" x-on:click="closeDeal()"></button>
                         </div>
-                        <button type="button" class="btn-close" x-on:click="dealsOpen = false"></button>
-                    </div>
-                    <div class="modal-body">
-                        <div class="text-center text-muted py-3" x-show="pricingBusy && !dealOptions.length"><span class="spinner-border spinner-border-sm me-2"></span>Checking the cart…</div>
-                        <div class="vstack gap-2">
-                            <template x-for="d in dealOptions" :key="'do' + d.id">
-                                <label class="d-flex align-items-center gap-3 border rounded-3 p-2 cursor-pointer" :class="{ 'border-success bg-success-subtle': dealIds.includes(d.id), 'opacity-75': d.saving <= 0 && !dealIds.includes(d.id) }">
-                                    <input type="checkbox" class="form-check-input mt-0" :checked="dealIds.includes(d.id)" x-on:change="toggleDeal(d.id)">
-                                    <div class="flex-grow-1 min-w-0">
-                                        <div class="fw-semibold text-truncate" x-text="d.name"></div>
-                                        <small class="text-muted" x-text="d.offer"></small>
-                                    </div>
-                                    <div class="text-end small text-nowrap">
-                                        <template x-if="d.saving > 0"><span class="text-success fw-semibold" x-text="'Saves ' + money(d.saving) + (d.times > 1 ? ' (×' + d.times + ')' : '')"></span></template>
-                                        <template x-if="d.saving <= 0"><span class="text-muted">Cart does not fit</span></template>
-                                    </div>
-                                </label>
+                        <div class="deal-steps" aria-hidden="true">
+                            <template x-for="(st, i) in dealPick.deal.steps" :key="'ds' + i">
+                                <span :class="{ done: i < dealPick.step, now: i === dealPick.step && dealPick.phase !== 'summary' }"></span>
                             </template>
-                            <div class="text-muted small text-center py-3" x-show="!pricingBusy && !dealOptions.length">No deals are running at the POS right now.</div>
+                        </div>
+                        <div class="modal-body">
+                            {{-- Picked so far --}}
+                            <div class="d-flex flex-wrap gap-1 mb-3" x-show="dealPick.picks.length && dealPick.phase !== 'summary'">
+                                <template x-for="(id, i) in dealPick.picks" :key="'pk' + i">
+                                    <span class="badge bg-light text-body border d-inline-flex align-items-center gap-1">
+                                        <span class="color-dot" :style="'background:' + (pieceOf(id).hex || '#e5e7eb')"></span>
+                                        <span x-text="pieceOf(id).name + ' · ' + pieceOf(id).variant"></span>
+                                    </span>
+                                </template>
+                            </div>
+
+                            <template x-if="dealPick.phase !== 'summary'">
+                                <div>
+                                    <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+                                        <div class="pos-search flex-grow-1" style="min-width: 220px">
+                                            <i class="ri-barcode-box-line"></i>
+                                            <input x-ref="dealScan" type="search" class="form-control" placeholder="Scan a tag for this piece…" autocomplete="off"
+                                                   x-model="dealPick.scan" x-on:keydown.enter.prevent="scanDealPiece()">
+                                        </div>
+                                        <button type="button" class="btn btn-light-primary" x-show="sameAsLast" x-on:click="pickDealVariant(sameAsLast)">
+                                            <i class="ri-file-copy-line me-1"></i>Same as last piece
+                                        </button>
+                                    </div>
+                                    <div class="small text-muted mb-2">Pick 1 of: <b class="text-body" x-text="dealPick.deal.steps[dealPick.step].hint"></b></div>
+                                </div>
+                            </template>
+
+                            {{-- Step: which product --}}
+                            <template x-if="dealPick.phase === 'product'">
+                                <div class="deal-products">
+                                    <template x-for="p in stepProducts(dealPick.deal, dealPick.step)" :key="'dp' + p.id">
+                                        <button type="button" class="pos-product" :class="{ 'is-out': productRemaining(p) <= 0 }" :disabled="productRemaining(p) <= 0" x-on:click="pickDealProduct(p)">
+                                            <div class="pos-thumb">
+                                                <template x-if="p.img"><img :src="p.img" :alt="p.n" loading="lazy"></template>
+                                                <template x-if="!p.img"><span class="initials" x-text="initials(p.n)"></span></template>
+                                                <span class="badge stock-badge" :class="productRemaining(p) > 0 ? 'bg-success-subtle text-success' : 'bg-danger-subtle text-danger'" x-text="productRemaining(p) > 0 ? productRemaining(p) + ' pcs' : 'Out'"></span>
+                                            </div>
+                                            <div class="info">
+                                                <div class="name text-truncate-2" x-text="p.n"></div>
+                                                <span class="price text-nowrap" x-text="priceLabel(p)"></span>
+                                            </div>
+                                        </button>
+                                    </template>
+                                </div>
+                            </template>
+
+                            {{-- Step: colour x size of the chosen product --}}
+                            <template x-if="dealPick.phase === 'variant'">
+                                <div>
+                                    <div class="fw-semibold mb-2" x-text="dealPick.product.n"></div>
+                                    <div class="variant-matrix">
+                                        <table class="table table-borderless mb-0">
+                                            <thead>
+                                                <tr>
+                                                    <th class="text-start text-muted small">Colour</th>
+                                                    <template x-for="sz in dealPickSizes" :key="'dh' + sz"><th class="small" x-text="sz ? sizeCode(sz) : 'One size'"></th></template>
+                                                </tr>
+                                            </thead>
+                                            <tbody>
+                                                <template x-for="co in dealPickColors" :key="'dr' + co">
+                                                    <tr>
+                                                        <td class="text-start text-nowrap"><span class="color-dot me-1" :style="'background:' + (colorHex(co) || '#e5e7eb')"></span><span class="small fw-medium" x-text="co ? colorName(co) : 'Standard'"></span></td>
+                                                        <template x-for="sz in dealPickSizes" :key="'dc' + co + '-' + sz">
+                                                            <td>
+                                                                <template x-if="dealCell(co, sz)">
+                                                                    <button type="button" class="variant-cell" :disabled="pickRemaining(dealCell(co, sz).id) <= 0" x-on:click="pickDealVariant(dealCell(co, sz).id)">
+                                                                        <span class="fw-semibold" x-text="money(dealCell(co, sz).p).replace('.00', '')"></span>
+                                                                        <small x-text="pickRemaining(dealCell(co, sz).id) > 0 ? pickRemaining(dealCell(co, sz).id) + ' left' : 'Sold out'"></small>
+                                                                    </button>
+                                                                </template>
+                                                                <template x-if="!dealCell(co, sz)"><span class="text-muted">—</span></template>
+                                                            </td>
+                                                        </template>
+                                                    </tr>
+                                                </template>
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                </div>
+                            </template>
+
+                            {{-- Summary --}}
+                            <template x-if="dealPick.phase === 'summary' && dealDraft">
+                                <div>
+                                    <ul class="list-group mb-3">
+                                        <template x-for="(pc, i) in dealDraft.pieces" :key="'sm' + i">
+                                            <li class="list-group-item d-flex align-items-center gap-2">
+                                                <span class="color-dot" :style="'background:' + (pc.hex || '#e5e7eb')"></span>
+                                                <div class="min-w-0 flex-grow-1"><div class="fw-medium text-truncate" x-text="pc.name"></div><small class="text-muted" x-text="pc.variant + ' · ' + pc.sku"></small></div>
+                                                <span class="badge bg-success" x-show="freeIndexes(dealDraft).includes(i)">Free</span>
+                                                <span class="tabular-nums" :class="{ 'text-decoration-line-through text-muted': freeIndexes(dealDraft).includes(i) }" x-text="money(pc.price)"></span>
+                                            </li>
+                                        </template>
+                                    </ul>
+                                    <div class="d-flex justify-content-between text-muted"><span>Normal price</span><s class="tabular-nums" x-text="money(setNormal(dealDraft))"></s></div>
+                                    <div class="d-flex justify-content-between fs-5 fw-bold"><span>Deal price</span><span class="tabular-nums text-success" x-text="money(setTotal(dealDraft))"></span></div>
+                                    <div class="text-success small text-end" x-show="setNormal(dealDraft) > setTotal(dealDraft)" x-text="'Customer saves ' + money(setNormal(dealDraft) - setTotal(dealDraft))"></div>
+                                </div>
+                            </template>
+                        </div>
+                        <div class="modal-footer">
+                            <button type="button" class="btn btn-light me-auto" x-on:click="dealBack()"><i class="ri-arrow-left-line me-1"></i><span x-text="dealPick.step === 0 && dealPick.phase !== 'variant' ? 'Cancel' : 'Back'"></span></button>
+                            <button type="button" class="btn btn-success" x-show="dealPick.phase === 'summary'" x-on:click="addDealSet()"><i class="ri-shopping-cart-2-line me-1"></i>Add to cart</button>
                         </div>
                     </div>
-                    <div class="modal-footer">
-                        <span class="me-auto small text-success fw-semibold" x-show="dealSaving > 0" x-text="'Total saving ' + money(dealSaving)"></span>
-                        <button type="button" class="btn btn-primary" x-on:click="dealsOpen = false">Done</button>
-                    </div>
-                </div>
+                </template>
             </div>
         </div>
     </div>

@@ -420,7 +420,7 @@ class OrderService
 
         try {
             $discount = $coupon
-                ? $coupon->quote($afterDeals, $outside, 'online')
+                ? $coupon->quote($afterDeals, $outside)
                 : throw new BusinessException('It is no longer valid.');
         } catch (BusinessException $e) {
             $this->cart->removeCoupon();

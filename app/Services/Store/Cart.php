@@ -201,7 +201,7 @@ class Cart
         $coupon = Coupon::query()->where('code', strtoupper(trim($code)))->first()
             ?? throw new BusinessException('That code is not valid. Check the spelling and try again.');
 
-        $coupon->quote($this->afterDeals(), $this->outsideDeals(), 'online');
+        $coupon->quote($this->afterDeals(), $this->outsideDeals());
 
         session([$this->key('coupon') => $coupon->code]);
 
@@ -238,7 +238,7 @@ class Cart
 
             try {
                 $discount = $coupon
-                    ? $coupon->quote($afterDeals, $this->outsideDeals(), 'online')
+                    ? $coupon->quote($afterDeals, $this->outsideDeals())
                     : throw new BusinessException('That code is no longer valid.');
             } catch (BusinessException $e) {
                 $couponError = $e->getMessage();

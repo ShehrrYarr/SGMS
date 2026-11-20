@@ -149,6 +149,24 @@
 .variant-cell:hover:not(:disabled) { border-color: var(--bs-primary); background: var(--bs-primary-bg-subtle); }
 .variant-cell:disabled { opacity: .4; cursor: not-allowed; }
 .variant-cell small { display: block; font-size: .7rem; color: var(--bs-secondary-color); }
+/* POS deals: cards, the cart block and the step popup */
+.chip.chip-deals { border-color: rgba(var(--bs-success-rgb), .5); color: var(--bs-success); }
+.chip.chip-deals.active { background: var(--bs-success); border-color: var(--bs-success); color: #fff; }
+.pos-product.pos-deal { border-color: rgba(var(--bs-success-rgb), .45); }
+.pos-product.pos-deal:hover { border-color: var(--bs-success); }
+.pos-deal .pos-thumb { background: var(--bs-success-bg-subtle); }
+.pos-deal .initials { color: var(--bs-success); font-size: 2.2rem; }
+.pos-thumb .deal-badge { position: absolute; top: .45rem; left: .45rem; background: var(--bs-success); color: #fff; }
+.cart-deal { background: var(--bs-success-bg-subtle); border: 1px solid rgba(var(--bs-success-rgb), .25); border-radius: .75rem; margin-bottom: .4rem; padding: .6rem; }
+.cart-deal .deal-icon { width: 28px; height: 28px; flex: none; border-radius: 50%; background: var(--bs-success); color: #fff; display: inline-flex; align-items: center; justify-content: center; }
+.deal-pieces { list-style: none; margin: .3rem 0 0; padding: 0; font-size: .8rem; color: var(--bs-secondary-color); }
+.deal-pieces li { display: flex; align-items: center; gap: .35rem; min-width: 0; }
+.deal-steps { display: flex; gap: 4px; padding: 0 1rem; }
+.deal-steps span { flex: 1; height: 4px; border-radius: 2px; background: var(--bs-border-color); }
+.deal-steps span.done { background: var(--bs-success); }
+.deal-steps span.now { background: rgba(var(--bs-success-rgb), .45); }
+.deal-products { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: .65rem; }
+.deal-products .pos-product:disabled { cursor: not-allowed; }
 .quick-cash { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: .4rem; }
 .quick-cash .btn { white-space: nowrap; }
 .pay-row { border: 1px solid var(--bs-border-color); border-radius: .75rem; padding: .75rem; }

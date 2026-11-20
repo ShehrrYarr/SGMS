@@ -14,15 +14,12 @@ class Coupon extends Model
 
     public const TYPES = ['percent' => 'Percentage', 'fixed' => 'Fixed amount'];
 
-    /** Where a code can be used. */
-    public const CHANNELS = ['both' => 'Online store and POS', 'online' => 'Online store only', 'pos' => 'POS only'];
-
     protected $fillable = [
-        'tenant_id', 'code', 'type', 'channel', 'value', 'min_order', 'max_discount',
+        'tenant_id', 'code', 'type', 'value', 'min_order', 'max_discount',
         'starts_at', 'expires_at', 'usage_limit', 'used_count', 'is_active', 'created_by', 'updated_by',
     ];
 
-    protected $attributes = ['type' => 'percent', 'channel' => 'both', 'min_order' => 0, 'used_count' => 0, 'is_active' => true];
+    protected $attributes = ['type' => 'percent', 'min_order' => 0, 'used_count' => 0, 'is_active' => true];
 
     protected function casts(): array
     {
@@ -48,11 +45,6 @@ class Coupon extends Model
         return $this->hasMany(Order::class);
     }
 
-    public function sales(): HasMany
-    {
-        return $this->hasMany(Sale::class);
-    }
-
     public function creator(): BelongsTo
     {
         return $this->belongsTo(User::class, 'created_by');
@@ -63,18 +55,11 @@ class Coupon extends Model
         return $this->belongsTo(User::class, 'updated_by');
     }
 
-    /** @param  string  $channel  online | pos */
-    public function worksOn(string $channel): bool
-    {
-        return $this->channel === 'both' || $this->channel === $channel;
-    }
-
-    /** Why the code can't be used on this subtotal, or null when it can. */
-    public function problemFor(float $subtotal, ?string $channel = null): ?string
+    /** Why the code can't be used on this subtotal, or null when it can. Coupons are for the online store only. */
+    public function problemFor(float $subtotal): ?string
     {
         return match (true) {
             ! $this->is_active => 'This code is no longer active.',
-            $channel !== null && ! $this->worksOn($channel) => $channel === 'pos' ? 'This code only works in the online store.' : 'This code only works in our shops.',
             $this->starts_at && $this->starts_at->isFuture() => 'This code is not active yet.',
             $this->expires_at && $this->expires_at->copy()->endOfDay()->isPast() => 'This code has expired.',
             $this->usage_limit !== null && $this->used_count >= $this->usage_limit => 'This code has reached its usage limit.',
@@ -90,9 +75,9 @@ class Coupon extends Model
      * @param  float  $subtotal  bill value after deals
      * @param  float  $eligible  value of the items that are not in a deal
      */
-    public function quote(float $subtotal, float $eligible, string $channel): float
+    public function quote(float $subtotal, float $eligible): float
     {
-        if ($problem = $this->problemFor($subtotal, $channel)) {
+        if ($problem = $this->problemFor($subtotal)) {
             throw new BusinessException($problem);
         }
 

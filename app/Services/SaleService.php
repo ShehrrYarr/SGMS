@@ -32,7 +32,7 @@ class SaleService
      *   branch_id:int, customer_id?:int|null, sale_date?:string|null, notes?:string|null,
      *   items: array<int, array{variant_id:int, quantity:int, unit_price:float, discount?:float, deal_id?:?int, deal_group?:?int, deal_name?:?string}>,
      *   discount?:float, tax_rate?:float, shipping_fee?:float, channel?:string,
-     *   coupon_code?:?string, coupon?:array{id:?int, code:string, discount:float},
+     *   coupon?:array{id:?int, code:string, discount:float},
      *   payments?: array<int, array{payment_account_id:int, amount:float, reference_no?:string|null}>,
      *   exchange_return_id?:int|null
      * }  $data
@@ -54,7 +54,7 @@ class SaleService
             }
 
             $variants = ProductVariant::query()->with('product')->whereIn('id', $lines->pluck('variant_id'))->get()->keyBy('id');
-            [$coupon, $couponCode, $couponDiscount] = $this->coupon($data, $this->calculate($lines, $variants, 0, 0));
+            [$coupon, $couponCode, $couponDiscount] = $this->coupon($data);
             $totals = $this->calculate($lines, $variants, (float) ($data['discount'] ?? 0) + $couponDiscount, (float) ($data['tax_rate'] ?? 0), (float) ($data['shipping_fee'] ?? 0));
 
             // Exchange credit from a pending return (POS exchange flow).
@@ -356,35 +356,21 @@ class SaleService
     /* ------------------------------------------------------------------ */
 
     /**
-     * A coupon code typed at the POS (`coupon_code`) is checked and counted
-     * here, inside the sale's transaction. An online order brings its coupon
-     * already checked and counted (`coupon`).
+     * Coupons are an online-store feature: a confirmed online order brings
+     * its coupon (already checked and counted when the order was placed).
      *
      * @return array{0: ?Coupon, 1: ?string, 2: float}
      */
-    protected function coupon(array $data, array $base): array
+    protected function coupon(array $data): array
     {
-        if (! empty($data['coupon'])) {
-            $preset = $data['coupon'];
-            $coupon = ! empty($preset['id']) ? Coupon::query()->find($preset['id']) : null;
-
-            return [$coupon, $preset['code'] ?? $coupon?->code, round_money(max(0, (float) ($preset['discount'] ?? 0)))];
-        }
-
-        $code = strtoupper(trim((string) ($data['coupon_code'] ?? '')));
-
-        if ($code === '') {
+        if (empty($data['coupon'])) {
             return [null, null, 0.0];
         }
 
-        $coupon = Coupon::query()->where('code', $code)->lockForUpdate()->first()
-            ?? throw new BusinessException("Coupon {$code} does not exist.");
+        $preset = $data['coupon'];
+        $coupon = ! empty($preset['id']) ? Coupon::query()->find($preset['id']) : null;
 
-        $eligible = collect($base['lines'])->whereNull('deal_id')->sum('total_price');
-        $discount = $coupon->quote($base['subtotal'], round_money($eligible), $data['channel'] ?? 'pos');
-        $coupon->increment('used_count');
-
-        return [$coupon, $coupon->code, $discount];
+        return [$coupon, $preset['code'] ?? $coupon?->code, round_money(max(0, (float) ($preset['discount'] ?? 0)))];
     }
 
     protected function recordPayment(Sale $sale, PaymentAccount $account, float $amount, ?string $reference): SalePayment

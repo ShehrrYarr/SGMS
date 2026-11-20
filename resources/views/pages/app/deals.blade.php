@@ -271,7 +271,7 @@ new #[Layout('layouts.app')] #[Title('Deals')] class extends Component {
         <i class="ri-information-line fs-5 text-primary"></i>
         <div>
             <b>Online</b>, live deals are applied in the shopper's bag automatically (the biggest saving wins).
-            <b>At the POS</b>, the cashier picks the deal with the <i class="ri-gift-line"></i> Deals button.
+            <b>At the POS</b>, bundles, buy X get Y and multi-buys are cards in the product grid (and under the <i class="ri-gift-line"></i> Deals chip): the cashier taps one and picks each piece's colour and size; percent / amount off deals apply by themselves.
             Coupons only discount items that are not already in a deal. Items sold in a bundle, buy X get Y or multi-buy can only be returned together.
         </div>
     </div>

@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Exceptions\BusinessException;
 use App\Models\Deal;
 use App\Models\ProductVariant;
 use Illuminate\Support\Collection;
@@ -89,6 +90,69 @@ class DealEngine
             'applied' => $applied,
             'saving' => round_money(array_sum(array_column($applied, 'saving'))),
         ];
+    }
+
+    /**
+     * Sale lines for one set of a deal picked piece by piece at the POS.
+     * $variantIds follow Deal::slots(); every piece is sold at its retail
+     * price and the deal's saving is shared out like apply() does (in buy X
+     * get Y the cheapest pieces are free). Pieces of one set share $group.
+     *
+     * @param  array<int, int>  $variantIds
+     * @return array<int, array{key:mixed, variant_id:int, quantity:int, unit_price:float, discount:float, deal_id:int, deal_group:int, deal_name:string}>
+     */
+    public function set(Deal $deal, array $variantIds, int $group): array
+    {
+        $slots = $deal->slots();
+        $variantIds = array_values(array_map('intval', $variantIds));
+
+        if (! $deal->isSet() || ! $slots || count($variantIds) !== count($slots)) {
+            throw new BusinessException("Pick every piece of \"{$deal->name}\" ({$this->pieces(count($slots))}).");
+        }
+
+        $variants = ProductVariant::query()->with('product:id,name,category_id')->whereIn('id', $variantIds)->get()->keyBy('id');
+        $units = [];
+
+        foreach ($variantIds as $i => $id) {
+            $variant = $variants->get($id) ?? throw new BusinessException('An item in the deal no longer exists.');
+
+            if (! $slots[$i]->matches((int) $variant->product_id, $variant->product->category_id ? (int) $variant->product->category_id : null)) {
+                throw new BusinessException("{$variant->label} is not part of \"{$deal->name}\".");
+            }
+
+            $units[$i] = ['variant' => $id, 'price' => round_money($variant->retail_price)];
+        }
+
+        if ($deal->type === 'bxgy') {
+            $sorted = $this->sorted($units);
+            $discounts = array_map(fn () => 0.0, $units);
+
+            foreach (array_slice($sorted, -$deal->get_qty, null, true) as $i => $unit) {
+                $discounts[$i] = $unit['price'];
+            }
+        } else {
+            $saving = max(0.0, array_sum(array_column($units, 'price')) - (float) $deal->price);
+            $discounts = $this->spread($units, $saving);
+        }
+
+        // One line per colour/size in the set.
+        $lines = [];
+
+        foreach ($units as $i => $unit) {
+            $line = &$lines[$unit['variant']];
+            $line ??= ['key' => $unit['variant'], 'variant_id' => $unit['variant'], 'quantity' => 0, 'unit_price' => $unit['price'], 'discount' => 0.0,
+                'deal_id' => $deal->id, 'deal_group' => $group, 'deal_name' => $deal->name];
+            $line['quantity']++;
+            $line['discount'] = round_money($line['discount'] + $discounts[$i]);
+            unset($line);
+        }
+
+        return array_values($lines);
+    }
+
+    protected function pieces(int $count): string
+    {
+        return $count === 1 ? '1 piece' : "{$count} pieces";
     }
 
     /**
