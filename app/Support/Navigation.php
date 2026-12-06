@@ -54,6 +54,7 @@ class Navigation
             $owner ? ['title' => 'Shop Settings', 'items' => [
                 ['label' => 'Branches', 'icon' => 'ri-store-2-line', 'route' => 'app.branches', 'active' => 'app.branches'],
                 ['label' => 'Staff Users', 'icon' => 'ri-user-settings-line', 'route' => 'app.users', 'active' => 'app.users'],
+                ['label' => 'Tills', 'icon' => 'ri-computer-line', 'route' => 'app.tills', 'active' => 'app.tills'],
                 ['label' => 'Settings', 'icon' => 'ri-settings-3-line', 'route' => 'app.settings', 'active' => 'app.settings*'],
             ]] : null,
         ]));

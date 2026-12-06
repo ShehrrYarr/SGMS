@@ -22,7 +22,7 @@ class Customer extends Authenticatable
     protected $attributes = ['status' => 'active', 'opening_balance' => 0, 'current_balance' => 0];
 
     protected $fillable = [
-        'tenant_id', 'name', 'phone', 'email', 'password', 'address',
+        'tenant_id', 'client_ref', 'name', 'phone', 'email', 'password', 'address',
         'opening_balance', 'current_balance', 'status', 'last_login_at',
     ];
 

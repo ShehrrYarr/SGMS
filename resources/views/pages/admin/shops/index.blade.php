@@ -86,7 +86,7 @@ new #[Layout('layouts.admin')] #[Title('Shops')] class extends Component {
         $tenant = $provisioner->create($data);
 
         $this->closeModal('create-shop');
-        $this->dispatch('shop-created', name: $tenant->name, email: $data['owner_email'], password: $data['owner_password'], portal: $tenant->portalUrl());
+        $this->dispatch('shop-created', name: $tenant->name, email: $data['owner_email'], password: $data['owner_password'], portal: $tenant->portalUrl(), staff: $tenant->staffLoginUrl());
         $this->resetForm();
     }
 
@@ -328,11 +328,11 @@ new #[Layout('layouts.admin')] #[Title('Shops')] class extends Component {
 
 @script
 <script>
-    $wire.on('shop-created', ({ name, email, password, portal }) => {
+    $wire.on('shop-created', ({ name, email, password, portal, staff }) => {
         Swal.fire({
             icon: 'success', title: name + ' is ready',
             html: `<div class="text-start small"><p class="mb-2">Share these sign-in details with the owner:</p>
-                   <div class="p-2 bg-light rounded border"><div>Staff login: <b>${location.origin}/app/login</b></div><div>Email: <b>${email}</b></div><div>Password: <code>${password}</code></div><div class="mt-1">Customer portal: <b>${portal}</b></div></div></div>`,
+                   <div class="p-2 bg-light rounded border"><div>Staff login: <b>${staff}</b></div><div>Email: <b>${email}</b></div><div>Password: <code>${password}</code></div><div class="mt-1">Customer portal: <b>${portal}</b></div></div></div>`,
             confirmButtonText: 'Done',
         });
     });

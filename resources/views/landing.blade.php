@@ -57,7 +57,7 @@
             @if (auth('web')->check())
                 <a class="btn btn--line" href="{{ route('app.dashboard') }}">Open my dashboard</a>
             @else
-                <a class="nav__signin" href="{{ route('app.login') }}">Sign in</a>
+                @if ($staffLogin)<a class="nav__signin" href="{{ $staffLogin->staffLoginUrl() }}">Sign in to {{ $staffLogin->name }}</a>@endif
                 @if ($demo)<a class="btn btn--thread" href="#demo">Try the demo</a>@endif
             @endif
         </div>
@@ -220,7 +220,7 @@
             <span>SGMS</span>
         </a>
         <p>Inventory, POS and online store software for garment and apparel shops.</p>
-        <p class="foot__links"><a href="{{ route('app.login') }}">Staff sign in</a></p>
+        @if ($staffLogin)<p class="foot__links"><a href="{{ $staffLogin->staffLoginUrl() }}">Staff sign in ({{ $staffLogin->name }})</a></p>@endif
     </div>
 </footer>
 

@@ -40,7 +40,7 @@ return Application::configure(basePath: dirname(__DIR__))
         $middleware->redirectGuestsTo(fn (Request $request) => match (true) {
             $request->is('admin', 'admin/*') => route('admin.login'),
             (bool) $request->route()?->named('portal.*') => route('portal.login', ['tenant' => $request->route('tenant') instanceof Tenant ? $request->route('tenant')->slug : $request->route('tenant')]),
-            default => route('app.login'),
+            default => \App\Support\StaffLogin::url($request),
         });
 
         $middleware->redirectUsersTo(fn (Request $request) => match (true) {

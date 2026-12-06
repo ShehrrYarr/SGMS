@@ -18,13 +18,13 @@ use App\Services\SaleService;
 use App\Services\StockTransferService;
 use App\Services\TenantProvisioner;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Livewire\Volt\Volt;
 use Tests\Concerns\CreatesShop;
+use Tests\Concerns\UsesTill;
 use Tests\TestCase;
 
 class SaleFlowTest extends TestCase
 {
-    use CreatesShop, RefreshDatabase;
+    use CreatesShop, RefreshDatabase, UsesTill;
 
     protected ProductVariant $variant;
 
@@ -147,18 +147,20 @@ class SaleFlowTest extends TestCase
 
     public function test_pos_checkout_component(): void
     {
-        Volt::test('app.pos')
-            ->call('checkout', [
-                'items' => [['variant_id' => $this->variant->id, 'quantity' => 1, 'unit_price' => 3000, 'discount' => 0]],
-                'customer_id' => null,
-                'discount' => 0,
-                'apply_tax' => false,
-                'payments' => [['payment_account_id' => $this->drawer->id, 'amount' => 3000]],
-                'tendered' => 5000,
-                'change' => 2000,
-            ]);
+        $result = $this->posCheckout([
+            'items' => [['variant_id' => $this->variant->id, 'quantity' => 1, 'unit_price' => 3000, 'discount' => 0]],
+            'customer_id' => null,
+            'discount' => 0,
+            'apply_tax' => false,
+            'payments' => [['payment_account_id' => $this->drawer->id, 'amount' => 3000]],
+            'tendered' => 5000,
+            'change' => 2000,
+        ]);
 
+        $this->assertTrue($result['ok'], $result['message'] ?? '');
         $this->assertSame(1, Sale::query()->count());
+        $this->assertSame('MAIN-T1-00001', $result['number']); // the till's own series
+        $this->assertStringContainsString('change=2000', $result['receipt_url']);
         $this->assertEquals(103000, (float) $this->drawer->fresh()->current_balance);
     }
 
@@ -168,11 +170,13 @@ class SaleFlowTest extends TestCase
         $this->actingAs($cashier, 'web');
         tenancy()->setUser($cashier);
 
-        Volt::test('app.pos')->call('checkout', [
+        $result = $this->posCheckout([
             'items' => [['variant_id' => $this->variant->id, 'quantity' => 1, 'unit_price' => 100, 'discount' => 0]],
             'payments' => [['payment_account_id' => $this->drawer->id, 'amount' => 100]],
         ]);
 
+        $this->assertFalse($result['ok']);
+        $this->assertStringContainsString('Only managers can change item prices', $result['message']);
         $this->assertSame(0, Sale::query()->count());
         $this->assertSame(0, SaleReturn::query()->count());
     }

@@ -166,6 +166,7 @@ new #[Layout('layouts.admin')] #[Title('Shop details')] class extends Component 
                         <div class="col-12 d-flex justify-content-between align-items-center">
                             <span class="small d-flex gap-3">
                                 <a href="{{ $tenant->storeUrl() }}" target="_blank"><i class="ri-external-link-line"></i> Online store</a>
+                                <a href="{{ $tenant->staffLoginUrl() }}" target="_blank"><i class="ri-login-box-line"></i> Staff sign-in</a>
                                 <span class="text-muted">{{ $tenant->store_blocked ? 'Blocked by platform' : ($tenant->store_enabled ? 'Live' : 'Not opened by owner') }}</span>
                             </span>
                             <button class="btn btn-primary" type="submit"><i class="ri-save-line me-1"></i>Save</button>

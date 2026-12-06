@@ -82,6 +82,14 @@ new #[Layout('layouts.app')] #[Title('Shop Settings')] class extends Component {
                     <div class="col-12"><label class="form-label">Shop name</label><input wire:model="name" class="form-control @error('name') is-invalid @enderror"></div>
                     <div class="col-md-6"><label class="form-label">Phone</label><input wire:model="phone" class="form-control"></div>
                     <div class="col-md-6"><label class="form-label">Online store address</label><input class="form-control" value="{{ tenant()->storeUrl() }}" readonly onclick="this.select()"></div>
+                    <div class="col-12">
+                        <label class="form-label">Staff sign-in page</label>
+                        <div class="input-group">
+                            <input class="form-control" value="{{ tenant()->staffLoginUrl() }}" readonly onclick="this.select()">
+                            <a class="btn btn-light border" href="{{ tenant()->staffLoginUrl() }}" target="_blank" rel="noopener" title="Open"><i class="ri-external-link-line"></i></a>
+                        </div>
+                        <div class="form-text">Your owner, managers and cashiers sign in here. Share it with new staff.</div>
+                    </div>
                     <div class="col-12"><label class="form-label">Address</label><input wire:model="address" class="form-control"></div>
                 </div>
             </div>

@@ -46,7 +46,7 @@
                         <div class="dropdown-divider d-xl-none"></div>
                         <a class="dropdown-item" href="{{ route($profileRoute) }}" wire:navigate><i class="ri-user-line me-2"></i>Profile & Password</a>
                         <div class="dropdown-divider"></div>
-                        <form method="POST" action="{{ route($logoutRoute, $logoutParams ?? []) }}">
+                        <form method="POST" action="{{ route($logoutRoute, $logoutParams ?? []) }}" @if ($logoutRoute === 'app.logout') data-sgms-logout data-tenant="{{ tenant_id() }}" data-pos="{{ route('app.pos') }}" @endif>
                             @csrf
                             <button type="submit" class="dropdown-item text-danger"><i class="ri-logout-box-r-line me-2"></i>Sign out</button>
                         </form>

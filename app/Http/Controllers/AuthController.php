@@ -2,6 +2,8 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\Tenant;
+use App\Support\StaffLogin;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -12,9 +14,12 @@ use Illuminate\Support\Facades\Auth;
  */
 class AuthController extends Controller
 {
+    /** Back to the shop's own sign-in page. */
     public function logoutStaff(Request $request): RedirectResponse
     {
-        return $this->logout($request, 'web', route('app.login'));
+        $shop = Tenant::query()->find($request->user('web')?->tenant_id);
+
+        return $this->logout($request, 'web', $shop?->staffLoginUrl() ?? StaffLogin::url($request));
     }
 
     public function logoutAdmin(Request $request): RedirectResponse

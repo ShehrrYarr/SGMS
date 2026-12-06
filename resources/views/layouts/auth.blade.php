@@ -2,7 +2,8 @@
 <!DOCTYPE html>
 <html @include('layouts.partials.html-attributes') data-layout-locked>
 <head>
-    @include('layouts.partials.head')
+    {{-- Shop sign-in pages (staff, customers) carry the shop's name; the platform admin page says SGMS. --}}
+    @include('layouts.partials.head', ['brand' => tenant()?->name])
 </head>
 <body>
     <div class="auth-shell">

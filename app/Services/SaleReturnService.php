@@ -26,8 +26,10 @@ class SaleReturnService
 
     /**
      * @param  array<int,int>  $quantities  sale_item_id => quantity to return
+     * @param  array{return_number?:string, till_id?:int, client_ref?:string, created_by?:int, return_date?:mixed, offline?:bool, review_flags?:array|null}  $extra
+     *         Set by the POS for returns made on a till (see PosSync).
      */
-    public function create(Sale $sale, array $quantities, string $method, ?int $accountId = null, ?string $reason = null, bool $restock = true): SaleReturn
+    public function create(Sale $sale, array $quantities, string $method, ?int $accountId = null, ?string $reason = null, bool $restock = true, array $extra = []): SaleReturn
     {
         $quantities = array_filter(array_map('intval', $quantities), fn ($q) => $q > 0);
 
@@ -43,7 +45,7 @@ class SaleReturnService
             throw new BusinessException('Account credit is only available for registered customers.');
         }
 
-        return DB::transaction(function () use ($sale, $quantities, $method, $accountId, $reason, $restock) {
+        return DB::transaction(function () use ($sale, $quantities, $method, $accountId, $reason, $restock, $extra) {
             $sale = Sale::query()->lockForUpdate()->findOrFail($sale->id);
             $items = SaleItem::query()->where('sale_id', $sale->id)->whereIn('id', array_keys($quantities))->lockForUpdate()->get()->keyBy('id');
             $this->ensureWholeDeals($sale, $items, $quantities);
@@ -96,7 +98,11 @@ class SaleReturnService
                 'branch_id' => $sale->branch_id,
                 'sale_id' => $sale->id,
                 'customer_id' => $sale->customer_id,
-                'return_number' => DocumentNumber::next('return'),
+                'return_number' => $extra['return_number'] ?? DocumentNumber::next('return'),
+                'till_id' => $extra['till_id'] ?? null,
+                'client_ref' => $extra['client_ref'] ?? null,
+                'made_offline' => ! empty($extra['offline']),
+                'review_flags' => ! empty($extra['review_flags']) ? array_values($extra['review_flags']) : null,
                 'total_amount' => $total,
                 'refund_method' => $method,
                 'payment_account_id' => $account?->id,
@@ -104,8 +110,8 @@ class SaleReturnService
                 'refunded_amount' => 0,
                 'status' => $method === 'exchange' && $remaining > 0 ? 'pending_exchange' : 'completed',
                 'reason' => $reason,
-                'return_date' => now(),
-                'created_by' => auth('web')->id(),
+                'return_date' => $extra['return_date'] ?? now(),
+                'created_by' => $extra['created_by'] ?? auth('web')->id(),
             ]);
 
             foreach ($lines as $line) {

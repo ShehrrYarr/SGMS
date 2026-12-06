@@ -18,7 +18,8 @@ php artisan serve
 |---|---|---|
 | Landing page | `/` | one-click demo tags when `SGMS_DEMO=true` |
 | Super admin | `/admin` | `admin@platform.com` |
-| Shop staff | `/app` | `owner@urbangarments.com`, `manager@urbangarments.com` (City Mall), `cashier@urbangarments.com` |
+| Shop staff sign-in | `/urban-garments/admin` | `owner@urbangarments.com`, `manager@urbangarments.com` (City Mall), `cashier@urbangarments.com` |
+| Back office | `/app` | after signing in on the shop's page |
 | POS | `/app/pos` | any staff user |
 | Online store | `/urban-garments` | no login needed; coupon `WELCOME10` |
 | Customer account | `/urban-garments/account` | phone `03001234567` |
@@ -52,6 +53,16 @@ component update request is tenant-scoped too. Lookup caches are keyed per tenan
 
 **Guards:** `superadmin` (`/admin`), `web` (staff, `/app`), `customer` (`/{shop}/account`).
 
+**Sign-in pages.** Each shop has its own staff sign-in page at `/{shop}/admin`,
+in the shop's logo and brand colour (Settings › Appearance), used by its owner,
+managers and cashiers; it only accepts that shop's accounts. Cashiers land on
+the POS, everyone else on the dashboard, and signing out returns to the shop's
+page. There is no shared staff login: the device remembers the last shop used
+(cookie `sgms_staff_shop`), so an expired session goes back to that page, or to
+the landing page on a new device. The link is shown in *Settings* and on the
+super admin's shop page. The super admin signs in at `/admin/login`, customers
+at `/{shop}/account/login`.
+
 **Branches.** Owners can switch between branches or view "All branches"; managers
 and cashiers are locked to their branch. Each branch has its own stock
 (`inventories`) and a default cash drawer created automatically.
@@ -77,7 +88,7 @@ running in a DB transaction with row locks:
 - **Super admin:** platform dashboard; create a shop (owner, main branch, cash drawer and starter attributes in one step); instant suspend/activate; reset any shop user's password (also signs them out).
 - **Lot intake (4 steps):** searchable vendor with inline "Add vendor"; lot details; colour × size rows with a *size-run* generator and inline product creation. Item costs auto-average from the lot total, and any row can be overridden. Payment modes: cash, bank, split, full credit, partial credit.
 - **Vendors:** running ledger, FIFO payments, adjustments, ledger PDF and payment-voucher PDFs.
-- **POS:** catalogue loaded once and searched client-side (instant), barcode scanner support, colour × size matrix picker, retail/wholesale pricing, line and invoice discounts, tax, hold/recall carts, split payments, credit to customer account, cash tendered/change, exchanges, auto-print 80/58 mm thermal receipts. On phones the cart and checkout open as bottom sheets.
+- **POS:** catalogue loaded once and searched client-side (instant), barcode scanner support, colour × size matrix picker, retail/wholesale pricing, line and invoice discounts, tax, hold/recall carts, split payments, credit to customer account, cash tendered/change, exchanges, auto-print 80/58 mm thermal receipts. On phones the cart and checkout open as bottom sheets. Keeps selling offline (see *Offline POS* below).
 - **Sales, returns & exchanges, customers** (portal access, receive payments, statements).
 - **Inventory:** stock per branch, low/out-of-stock filters, physical count adjustments, movement history, branch transfers, barcode labels (thermal 38×25 / 50×30 mm, A4 sheets).
 - **Finance:** payment accounts, fund transfers, reconciliation, expenses.
@@ -204,6 +215,36 @@ tees buy 2 get 1, any 2 trousers for Rs. 4,500, Rs. 500 off hoodies at the
 POS), an advance-payment-only kurta, two shirts of each size kept for the shop,
 and five online orders at different stages (prepaid ones with a receipt).
 
+## Offline POS
+
+Each device that opens the POS while online registers as a **till** of its
+branch (`tills` table; the owner renames or retires them at `/app/tills`). A till
+numbers every POS sale and return in its own series, online or offline:
+`MAIN-T2-00042`, returns `MAIN-T2-R00012`. The online store and the Returns page
+keep the shop-wide numbers.
+
+- **Download.** On open the POS stores the branch's products, customers, deals,
+  accounts and the last 30 days of sales in IndexedDB (`sgms-pos-{tenant}`), then
+  checks for changes every few minutes (unchanged lists are skipped by hash).
+  Photos and the page itself are kept by a service worker (`public/pos-sw.js`),
+  so the POS opens with no internet once the device has been online.
+- **Offline.** Sales, returns, exchanges, new customers, card/bank payments and
+  customer credit all work. Stock counts down from the downloaded copy and only
+  warns; online it is strict. Discount deals, deal cards, totals and return values
+  are worked out on the device (`public/js/pos-offline.js`, same maths as
+  `DealEngine`, `SaleService` and `SaleReturnService`).
+- **Sync.** Every change waits in a queue and is sent to `POST /app/pos/sync`
+  when the connection is back, in order and safe to resend (`client_ref`). The
+  server always saves it; anything that did not match (stock short, price or
+  customer changed, account gone, number taken) is flagged. Managers see these
+  under *Sales → Needs review* and on the dashboard, and mark them checked.
+  New customers are merged by phone.
+- **Sign-out** is blocked while changes wait to sync; after 24 hours offline the
+  POS shows a warning.
+
+All till actions go through `PosController` (`/app/pos/till|data|sync|lookup|invoice`)
+and `app/Services/Pos` (`PosCatalog` for downloads, `PosSync` for saving).
+
 ## Scheduler
 
 Stock valuation history comes from nightly snapshots (`sgms:stock-snapshot`, 23:55),
@@ -266,7 +307,8 @@ cd /var/www/SGMS && git pull && composer install --no-dev --optimize-autoloader 
 
 The Herozi template's compiled assets in `public/assets` are used as-is. App-specific
 styles and scripts live in `public/css/sgms.css`, `public/js/sgms.js` (layout,
-toasts, combobox) and `public/js/pos.js` (POS terminal). They sit outside
+toasts, combobox), `public/js/pos.js` (POS terminal), `public/js/pos-offline.js`
+(offline storage, pricing and receipts) and `public/pos-sw.js` (POS service worker). They sit outside
 `public/assets`, so a template rebuild never overwrites them. Navigation uses
 `wire:navigate` (SPA-style).
 

@@ -18,12 +18,19 @@ new #[Layout('layouts.app')] #[Title('Invoice')] class extends Component {
         $this->saleId = $sale->id;
     }
 
+    public function markReviewed(): void
+    {
+        abort_unless(auth('web')->user()->canManage(), 403);
+        Sale::query()->whereKey($this->saleId)->update(['reviewed_at' => now(), 'reviewed_by' => auth('web')->id()]);
+        $this->dispatch('toast', type: 'success', message: 'Marked as checked.');
+    }
+
     public function with(): array
     {
         return [
             'sale' => Sale::query()->with([
                 'items.variant.product:id,name', 'items.variant.color:id,name,hex_code', 'items.variant.size:id,code',
-                'payments.paymentAccount:id,account_name', 'customer', 'branch', 'creator:id,name',
+                'payments.paymentAccount:id,account_name', 'customer', 'branch', 'creator:id,name', 'till', 'reviewer:id,name',
                 'returns' => fn ($q) => $q->withSum('items as qty', 'quantity'),
             ])->findOrFail($this->saleId),
         ];
@@ -47,6 +54,26 @@ new #[Layout('layouts.app')] #[Title('Invoice')] class extends Component {
             @endif
         </x-slot:actions>
     </x-page-header>
+
+    @if ($sale->made_offline)
+        <div class="alert {{ $sale->needsReview() ? 'alert-warning' : 'alert-light border' }} d-flex gap-2 align-items-start">
+            <i class="ri-wifi-off-line fs-5"></i>
+            <div class="flex-grow-1">
+                <div class="fw-semibold">Made offline on {{ $sale->till?->label ?? 'a till' }}{{ $sale->till ? ' ('.$sale->till->prefix().')' : '' }}, sent {{ $sale->created_at->format('d M Y, h:i A') }}.</div>
+                @if ($sale->review_flags)
+                    <ul class="review-flags small mt-1 mb-0">
+                        @foreach ($sale->review_flags as $flag)<li>{{ $flag['message'] ?? '' }}</li>@endforeach
+                    </ul>
+                @endif
+                @if ($sale->reviewed_at)
+                    <div class="small text-muted mt-1">Checked by {{ $sale->reviewer?->name ?? '—' }} on {{ $sale->reviewed_at->format('d M Y, h:i A') }}.</div>
+                @endif
+            </div>
+            @if ($sale->needsReview() && auth('web')->user()->canManage())
+                <button type="button" class="btn btn-sm btn-warning text-nowrap" wire:click="markReviewed"><i class="ri-check-double-line me-1"></i>Mark as checked</button>
+            @endif
+        </div>
+    @endif
 
     <div class="row g-3">
         <div class="col-xl-8">

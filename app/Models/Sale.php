@@ -18,6 +18,7 @@ class Sale extends Model
         'tenant_id', 'branch_id', 'customer_id', 'invoice_number', 'subtotal', 'discount', 'coupon_id', 'coupon_code', 'coupon_discount', 'tax', 'shipping_fee',
         'total_amount', 'paid_amount', 'due_amount', 'returned_amount', 'payment_status',
         'payment_method', 'channel', 'sale_date', 'notes', 'created_by',
+        'till_id', 'client_ref', 'made_offline', 'review_flags', 'reviewed_at', 'reviewed_by',
     ];
 
     protected function casts(): array
@@ -33,6 +34,9 @@ class Sale extends Model
             'due_amount' => 'decimal:2',
             'returned_amount' => 'decimal:2',
             'sale_date' => 'datetime',
+            'made_offline' => 'boolean',
+            'review_flags' => 'array',
+            'reviewed_at' => 'datetime',
         ];
     }
 
@@ -44,6 +48,27 @@ class Sale extends Model
     public function items(): HasMany
     {
         return $this->hasMany(SaleItem::class);
+    }
+
+    public function till(): BelongsTo
+    {
+        return $this->belongsTo(Till::class);
+    }
+
+    public function reviewer(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'reviewed_by');
+    }
+
+    /** Offline sales flagged at sync that nobody has checked yet. */
+    public function scopeNeedsReview($query)
+    {
+        return $query->whereNotNull('review_flags')->whereNull('reviewed_at');
+    }
+
+    public function needsReview(): bool
+    {
+        return ! empty($this->review_flags) && $this->reviewed_at === null;
     }
 
     public function payments(): HasMany

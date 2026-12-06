@@ -34,8 +34,14 @@ class SaleService
      *   discount?:float, tax_rate?:float, shipping_fee?:float, channel?:string,
      *   coupon?:array{id:?int, code:string, discount:float},
      *   payments?: array<int, array{payment_account_id:int, amount:float, reference_no?:string|null}>,
-     *   exchange_return_id?:int|null
+     *   exchange_return_id?:int|null,
+     *   invoice_number?:string, till_id?:int, client_ref?:string, created_by?:int,
+     *   offline?:bool, review_flags?:array|null
      * }  $data
+     *
+     * A sale made on an offline till ($data['offline']) already happened: the
+     * customer left with the goods. It is saved even if stock runs below zero
+     * or the customer was switched off meanwhile; the sync marks it for review.
      */
     public function create(array $data): Sale
     {
@@ -49,7 +55,7 @@ class SaleService
             $branchId = (int) $data['branch_id'];
             $customer = ! empty($data['customer_id']) ? Customer::query()->findOrFail($data['customer_id']) : null;
 
-            if ($customer && $customer->status !== 'active') {
+            if ($customer && $customer->status !== 'active' && empty($data['offline'])) {
                 throw new BusinessException("{$customer->name}'s account is inactive.");
             }
 
@@ -91,7 +97,11 @@ class SaleService
             $sale = Sale::create([
                 'branch_id' => $branchId,
                 'customer_id' => $customer?->id,
-                'invoice_number' => DocumentNumber::next('sale'),
+                'invoice_number' => $data['invoice_number'] ?? DocumentNumber::next('sale'),
+                'till_id' => $data['till_id'] ?? null,
+                'client_ref' => $data['client_ref'] ?? null,
+                'made_offline' => ! empty($data['offline']),
+                'review_flags' => ! empty($data['review_flags']) ? array_values($data['review_flags']) : null,
                 'subtotal' => $totals['subtotal'],
                 'discount' => $totals['discount'],
                 'coupon_id' => $coupon?->id,
@@ -107,12 +117,12 @@ class SaleService
                 'channel' => $data['channel'] ?? 'pos',
                 'sale_date' => $data['sale_date'] ?? now(),
                 'notes' => $data['notes'] ?? null,
-                'created_by' => auth('web')->id(),
+                'created_by' => $data['created_by'] ?? auth('web')->id(),
             ]);
 
             foreach ($totals['lines'] as $line) {
                 $sale->items()->create([...$line, 'tenant_id' => $sale->tenant_id]);
-                $this->inventory->adjust($branchId, $line['product_variant_id'], -$line['quantity'], 'sale', 'sale', $sale->id, (float) $line['cost_price'], 'Sale '.$sale->invoice_number, movedAt: $sale->sale_date);
+                $this->inventory->adjust($branchId, $line['product_variant_id'], -$line['quantity'], 'sale', 'sale', $sale->id, (float) $line['cost_price'], 'Sale '.$sale->invoice_number, allowNegative: ! empty($data['offline']), movedAt: $sale->sale_date);
             }
 
             // Customer ledger: full invoice first, then each settlement.

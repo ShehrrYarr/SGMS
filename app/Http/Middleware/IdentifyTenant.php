@@ -34,11 +34,10 @@ class IdentifyTenant
             Auth::guard('web')->logout();
             $request->session()->regenerateToken();
 
-            $message = $tenant && ! $tenant->isActive()
-                ? 'This shop has been suspended. Please contact the platform administrator.'
-                : 'Your account is inactive. Please contact your shop owner.';
+            // A suspended shop's sign-in page is closed too (403 there).
+            abort_if($tenant && ! $tenant->isActive(), 403, 'This shop has been suspended. Please contact the platform administrator.');
 
-            return redirect()->route('app.login')->with('error', $message);
+            return redirect($tenant?->staffLoginUrl() ?? route('landing'))->with('error', 'Your account is inactive. Please contact your shop owner.');
         }
 
         $this->context->set($tenant);

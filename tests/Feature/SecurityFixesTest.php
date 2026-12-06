@@ -168,7 +168,7 @@ class SecurityFixesTest extends TestCase
         $this->get($order->payment_proof_url)->assertOk()->assertHeader('X-Content-Type-Options', 'nosniff');
 
         Auth::guard('web')->logout();
-        $this->get($order->payment_proof_url)->assertRedirect(route('app.login'));
+        $this->get($order->payment_proof_url)->assertRedirect(route('landing'));
     }
 
     public function test_unknown_report_grouping_falls_back_instead_of_crashing(): void

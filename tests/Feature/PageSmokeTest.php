@@ -155,7 +155,9 @@ class PageSmokeTest extends TestCase
 
     public function test_guests_are_redirected_to_the_right_login(): void
     {
-        $this->get(route('app.dashboard'))->assertRedirect(route('app.login'));
+        $this->get(route('app.dashboard'))->assertRedirect(route('landing')); // no shared staff login
+        $this->get('/app/login')->assertNotFound();
+        $this->get(route('staff.login', 'urban-garments'))->assertOk()->assertSee('Urban Garments');
         $this->get(route('admin.dashboard'))->assertRedirect(route('admin.login'));
         $this->get(route('portal.dashboard', 'urban-garments'))->assertRedirect(route('portal.login', 'urban-garments'));
         $this->get(route('portal.login', 'denim-corner'))->assertForbidden(); // suspended shop

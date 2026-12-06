@@ -12,6 +12,7 @@ use App\Models\ProductVariant;
 use App\Models\Sale;
 use App\Models\User;
 use App\Models\Vendor;
+use App\Services\Pos\PosCatalog;
 use App\Services\ProductService;
 use App\Services\PurchaseService;
 use App\Services\SaleReturnService;
@@ -25,6 +26,7 @@ use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Storage;
 use Livewire\Volt\Volt;
 use Tests\Concerns\CreatesShop;
+use Tests\Concerns\UsesTill;
 use Tests\TestCase;
 
 /**
@@ -33,7 +35,7 @@ use Tests\TestCase;
  */
 class DealsCodReserveTest extends TestCase
 {
-    use CreatesShop, RefreshDatabase;
+    use CreatesShop, RefreshDatabase, UsesTill;
 
     protected ProductVariant $polo;
 
@@ -97,20 +99,20 @@ class DealsCodReserveTest extends TestCase
     }
 
     /**
-     * Ring up a POS sale through the real Volt component.
+     * Ring up a POS sale the way the till does when it is online.
      *
      * @param  array<int,int>  $items  variant id => quantity (loose lines)
      * @param  array<int, array{0: Deal, 1: array<int,int>, 2?: int}>  $sets  [deal, piece variant ids, sets]
      */
     protected function ringUp(array $items, array $sets = [], float $pay = 0): array
     {
-        return Volt::test('app.pos')->call('checkout', [
+        return $this->posCheckout([
             'items' => collect($items)->map(fn ($qty, $variantId) => ['variant_id' => $variantId, 'quantity' => $qty, 'unit_price' => (float) ProductVariant::find($variantId)->retail_price, 'discount' => 0])->values()->all(),
             'deal_sets' => array_map(fn ($set) => ['deal_id' => $set[0]->id, 'pieces' => $set[1], 'qty' => $set[2] ?? 1], $sets),
             'discount' => 0,
             'apply_tax' => false,
             'payments' => $pay > 0 ? [['payment_account_id' => $this->drawer->id, 'amount' => $pay]] : [],
-        ])->effects['returns'][0];
+        ]);
     }
 
     protected function placeOnline(array $items, string $method = 'cod', ?UploadedFile $receipt = null): Order
@@ -189,9 +191,11 @@ class DealsCodReserveTest extends TestCase
     {
         $this->deal(['name' => '15% off tees', 'type' => 'discount', 'discount_type' => 'percent', 'discount_value' => 15], [['category_ids' => [$this->tees->id]]]);
 
-        $preview = Volt::test('app.pos')->call('pricing', ['items' => [['variant_id' => $this->tee->id, 'quantity' => 2, 'unit_price' => 1000, 'discount' => 0]]])->effects['returns'][0];
-        $this->assertEquals(300, $preview['saving']);
-        $this->assertEquals(300, $preview['lines'][$this->tee->id]['discount']);
+        // The till gets the rule to price bills by itself (pos-offline.js, same maths as DealEngine).
+        $rule = collect(app(PosCatalog::class)->autoDeals())->sole();
+        $this->assertTrue($rule['percent']);
+        $this->assertEquals(15, $rule['value']);
+        $this->assertSame([$this->tee->product_id], $rule['products']);
 
         $result = $this->ringUp([$this->tee->id => 2], pay: 1700);
         $sale = Sale::query()->with('items')->findOrFail($result['sale']['id']);
@@ -224,7 +228,7 @@ class DealsCodReserveTest extends TestCase
         $cards = collect($config['deals'])->keyBy('name');
 
         $this->assertSame(['Polo + Jeans', 'Tees 2+1'], $cards->keys()->sort()->values()->all()); // % off is not a card
-        $this->assertSame(1, $config['autoDeals']);
+        $this->assertSame(1, $config['autoDealCount']);
         $this->assertSame([[$this->polo->product_id], [$this->jeans->product_id]], array_column($cards['Polo + Jeans']['steps'], 'products'));
         $this->assertCount(3, $cards['Tees 2+1']['steps']);
         $this->assertSame('any Tees', $cards['Tees 2+1']['steps'][0]['hint']);

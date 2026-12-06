@@ -23,7 +23,7 @@ class Tenant extends Model
     ];
 
     /** Route constraint for {tenant} on the storefront. */
-    public const SLUG_ROUTE_PATTERN = '(?!(?:admin|app|demo|landing|portal|api|login|logout|register|www|livewire|storage|assets|css|js|build|vendor|store|up|images|fonts)$)[a-z0-9][a-z0-9-]*';
+    public const SLUG_ROUTE_PATTERN = '(?!(?:admin|app|demo|landing|portal|api|login|logout|register|www|livewire|storage|assets|css|js|build|vendor|store|up|images|fonts)(?:/|$))[a-z0-9][a-z0-9-]*';
 
     public const PLANS = ['basic' => 'Basic', 'standard' => 'Standard', 'premium' => 'Premium'];
 
@@ -122,6 +122,12 @@ class Tenant extends Model
     public function storeUrl(): string
     {
         return route('store.home', $this->slug);
+    }
+
+    /** The shop's own sign-in page for its owner, managers and cashiers. */
+    public function staffLoginUrl(): string
+    {
+        return route('staff.login', $this->slug);
     }
 
     /** Open to shoppers: shop active, switched on by the owner, not blocked by the platform. */

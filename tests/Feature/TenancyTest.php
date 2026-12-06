@@ -58,7 +58,8 @@ class TenancyTest extends TestCase
 
         $shop->update(['status' => Tenant::STATUS_SUSPENDED]);
 
-        $this->actingAs($owner, 'web')->get(route('app.dashboard'))->assertRedirect(route('app.login'));
+        $this->actingAs($owner, 'web')->get(route('app.dashboard'))->assertForbidden();
+        $this->get(route('staff.login', $shop->slug))->assertForbidden();
         $this->get(route('portal.login', $shop->slug))->assertForbidden();
     }
 

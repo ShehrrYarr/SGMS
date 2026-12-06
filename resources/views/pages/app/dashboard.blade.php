@@ -7,6 +7,7 @@ use App\Models\PaymentAccount;
 use App\Models\Purchase;
 use App\Models\Sale;
 use App\Models\SaleItem;
+use App\Models\SaleReturn;
 use App\Models\Vendor;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -51,6 +52,8 @@ new #[Layout('layouts.app')] #[Title('Dashboard')] class extends Component {
 
         return $data + [
             'grossProfit' => (float) $profit,
+            'toReview' => Sale::query()->whereIn('branch_id', $branchIds)->needsReview()->count()
+                + SaleReturn::query()->whereIn('branch_id', $branchIds)->needsReview()->count(),
             'expensesMonth' => (float) Expense::query()->whereIn('branch_id', $branchIds)->where('expense_date', '>=', now()->startOfMonth())->sum('amount'),
             'purchasesMonth' => (float) Purchase::query()->whereIn('branch_id', $branchIds)->where('purchase_date', '>=', now()->startOfMonth())->sum('total_lot_cost'),
             'receivable' => (float) Customer::query()->where('current_balance', '>', 0)->sum('current_balance'),
@@ -90,6 +93,14 @@ new #[Layout('layouts.app')] #[Title('Dashboard')] class extends Component {
             <a href="{{ route('app.pos') }}" class="btn btn-primary"><i class="ri-shopping-cart-2-line me-1"></i>Open POS</a>
         </x-slot:actions>
     </x-page-header>
+
+    @if (! empty($toReview))
+        <a href="{{ route('app.sales.index', ['till' => 'review']) }}" class="alert alert-warning d-flex align-items-center gap-2 text-decoration-none" wire:navigate>
+            <i class="ri-wifi-off-line fs-5"></i>
+            <span class="flex-grow-1"><b>{{ $toReview }}</b> offline {{ $toReview === 1 ? 'sale or return needs' : 'sales or returns need' }} checking: sold more than was in stock, a changed price or similar.</span>
+            <span class="fw-semibold">Review <i class="ri-arrow-right-line"></i></span>
+        </a>
+    @endif
 
     <div class="row g-3 mb-3">
         <div class="col-6 col-xl-3"><x-stat-card label="Today's sales" :value="money($today->total)" icon="ri-money-dollar-circle-line" color="primary" :hint="$today->cnt.' invoices'" :href="route('app.sales.index')" /></div>

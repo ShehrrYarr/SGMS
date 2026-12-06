@@ -6,6 +6,7 @@ use App\Models\Customer;
 use App\Models\Tenant;
 use App\Models\User;
 use App\Support\Demo;
+use App\Support\StaffLogin;
 use App\Support\Tenancy\TenantScope;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -55,6 +56,7 @@ class DemoController extends Controller
         Auth::guard('web')->login($user);
         $request->session()->regenerate();
         $user->forceFill(['last_login_at' => now()])->save();
+        StaffLogin::remember($shop);
 
         return redirect()->route($user->isCashier() ? 'app.pos' : 'app.dashboard');
     }

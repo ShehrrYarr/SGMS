@@ -1,24 +1,19 @@
 <?php
 
-use App\Exceptions\BusinessException;
 use App\Models\Branch;
-use App\Models\Deal;
-use App\Models\Customer;
-use App\Models\PaymentAccount;
-use App\Models\Product;
-use App\Models\ProductVariant;
 use App\Models\SaleReturn;
-use App\Services\DealEngine;
-use App\Services\SaleService;
-use App\Support\Catalog;
-use Illuminate\Support\Facades\Validator;
-use Illuminate\Validation\Rule;
+use App\Services\Pos\PosCatalog;
 use Livewire\Attributes\Layout;
 use Livewire\Attributes\Locked;
-use Livewire\Attributes\Renderless;
 use Livewire\Attributes\Title;
 use Livewire\Volt\Component;
 
+/*
+ * The POS terminal. This component only renders the page; the till works
+ * from data it keeps on the device (public/js/pos.js + pos-offline.js) and
+ * talks to PosController, so it keeps selling with no internet and sends
+ * what it sold when the connection is back.
+ */
 new #[Layout('layouts.pos')] #[Title('POS Terminal')] class extends Component {
     #[Locked]
     public int $branchId;
@@ -43,335 +38,44 @@ new #[Layout('layouts.pos')] #[Title('POS Terminal')] class extends Component {
         }
     }
 
-    /** Whole sellable catalogue for this branch, compact keys to keep the payload small. */
-    #[Renderless]
-    public function catalog(): array
-    {
-        return Product::query()->active()
-            ->with(['variants' => fn ($q) => $q
-                ->select('product_variants.id', 'product_id', 'color_id', 'size_id', 'sku', 'barcode', 'retail_price', 'wholesale_price')
-                ->withStock($this->branchId)])
-            ->orderBy('name')
-            ->get(['id', 'name', 'sku', 'category_id', 'image'])
-            ->filter(fn ($p) => $p->variants->isNotEmpty())
-            ->map(fn ($p) => $this->productPayload($p, $p->variants))
-            ->values()
-            ->all();
-    }
-
-    /** Fallback for codes not in the loaded catalogue (e.g. inactive products). */
-    #[Renderless]
-    public function findByCode(string $code): ?array
-    {
-        $variant = ProductVariant::query()
-            ->select('product_variants.*')
-            ->withStock($this->branchId)
-            ->with('product')
-            ->where(fn ($q) => $q->where('barcode', $code)->orWhere('sku', $code))
-            ->first();
-
-        if (! $variant || ! $variant->product) {
-            return null;
-        }
-
-        $payload = $this->productPayload($variant->product, collect([$variant]));
-
-        return ['p' => array_diff_key($payload, ['v' => 1]), 'v' => $payload['v'][0]];
-    }
-
-    #[Renderless]
-    public function searchCustomers(string $term = ''): array
-    {
-        return Customer::query()->where('status', 'active')->search($term)
-            ->orderBy('name')->limit(20)
-            ->get(['id', 'name', 'phone', 'current_balance'])
-            ->map(fn ($c) => $this->customerPayload($c))
-            ->all();
-    }
-
-    #[Renderless]
-    public function quickCustomer(string $name, string $phone): array
-    {
-        $phone = preg_replace('/[^0-9+]/', '', $phone);
-        $validator = Validator::make(compact('name', 'phone'), [
-            'name' => ['required', 'string', 'max:120'],
-            'phone' => ['required', 'string', 'min:7', 'max:30', Rule::unique('customers', 'phone')->where('tenant_id', tenant_id())],
-        ], ['phone.unique' => 'A customer with this phone number already exists.']);
-
-        if ($validator->fails()) {
-            return ['ok' => false, 'message' => $validator->errors()->first()];
-        }
-
-        $customer = Customer::create(['name' => trim($name), 'phone' => $phone]);
-
-        return ['ok' => true, 'customer' => $this->customerPayload($customer)];
-    }
-
-    /**
-     * Price cuts that apply by themselves at the POS (percent / amount off
-     * deals) on the loose cart lines. Deal sets are priced on the till from
-     * their card; checkout works everything out again.
-     */
-    #[Renderless]
-    public function pricing(array $payload, DealEngine $engine): array
-    {
-        $validator = Validator::make($payload, [
-            'items' => ['array', 'max:300'],
-            'items.*.variant_id' => ['required', 'integer'],
-            'items.*.quantity' => ['required', 'integer', 'min:1', 'max:100000'],
-            'items.*.unit_price' => ['required', 'numeric', 'min:0'],
-            'items.*.discount' => ['nullable', 'numeric', 'min:0'],
-        ]);
-
-        if ($validator->fails()) {
-            return ['ok' => false, 'message' => $validator->errors()->first()];
-        }
-
-        $priced = $engine->apply($this->dealLines($payload['items'] ?? []), $this->autoDeals($engine));
-
-        return [
-            'ok' => true,
-            'saving' => $priced['saving'],
-            'applied' => $priced['applied'],
-            // variant id => deal name and the discount it gives on that line
-            'lines' => collect($priced['lines'])->whereNotNull('deal_id')->groupBy('key')
-                ->map(fn ($l) => ['name' => $l->first()['deal_name'], 'discount' => round_money($l->sum('discount'))]),
-        ];
-    }
-
-    /** Live POS deals that cut prices by themselves (no card). */
-    protected function autoDeals(DealEngine $engine)
-    {
-        return $engine->liveDeals('pos')->reject(fn (Deal $deal) => $deal->isSet())->values();
-    }
-
-    /**
-     * Deal cards for the POS grid: one step per piece of a set, each with
-     * the products that can fill it (categories expanded).
-     */
-    protected function dealCards(DealEngine $engine): array
-    {
-        $categories = collect(Catalog::categories())->pluck('name', 'id');
-        $names = Product::query()->pluck('name', 'id');
-
-        return $engine->liveDeals('pos')->filter(fn (Deal $deal) => $deal->isSet())->map(function (Deal $deal) use ($categories, $names) {
-            $products = [];
-            $hints = [];
-
-            $steps = array_map(function ($part) use (&$products, &$hints, $categories, $names) {
-                $products[$part->id] ??= Deal::partProductIds($part);
-                $hints[$part->id] ??= collect($part->category_ids ?? [])->map(fn ($id) => isset($categories[(int) $id]) ? 'any '.$categories[(int) $id] : null)
-                    ->merge(collect($part->product_ids ?? [])->map(fn ($id) => $names[(int) $id] ?? null))
-                    ->filter()->implode(', ');
-
-                return ['products' => $products[$part->id], 'hint' => $hints[$part->id]];
-            }, $deal->slots());
-
-            return [
-                'id' => $deal->id,
-                'name' => $deal->name,
-                'offer' => $deal->offer,
-                'type' => $deal->type,
-                'price' => $deal->price !== null ? (float) $deal->price : null,
-                'free' => (int) $deal->get_qty,
-                'max' => $deal->max_per_bill,
-                'steps' => $steps,
-            ];
-        })->values()->all();
-    }
-
-    /** POS cart lines for the deal engine. Lines with their own discount stay out of deals. */
-    protected function dealLines(array $items): array
-    {
-        return array_values(array_map(fn ($item) => [
-            'key' => (int) $item['variant_id'],
-            'variant_id' => (int) $item['variant_id'],
-            'quantity' => (int) $item['quantity'],
-            'unit_price' => round_money($item['unit_price']),
-            'discount' => round_money($item['discount'] ?? 0),
-            'eligible' => round_money($item['discount'] ?? 0) <= 0,
-        ], $items));
-    }
-
-    #[Renderless]
-    public function checkout(array $payload, SaleService $sales, DealEngine $engine): array
-    {
-        $user = auth('web')->user();
-
-        $validator = Validator::make($payload, [
-            'items' => ['array', 'max:300'],
-            'items.*.variant_id' => ['required', 'integer'],
-            'items.*.quantity' => ['required', 'integer', 'min:1', 'max:100000'],
-            'items.*.unit_price' => ['required', 'numeric', 'min:0'],
-            'items.*.discount' => ['nullable', 'numeric', 'min:0'],
-            'deal_sets' => ['array', 'max:50'],
-            'deal_sets.*.deal_id' => ['required', 'integer'],
-            'deal_sets.*.pieces' => ['required', 'array', 'min:1', 'max:60'],
-            'deal_sets.*.pieces.*' => ['integer'],
-            'deal_sets.*.qty' => ['required', 'integer', 'min:1', 'max:100'],
-            'customer_id' => ['nullable', 'integer'],
-            'discount' => ['nullable', 'numeric', 'min:0'],
-            'apply_tax' => ['boolean'],
-            'payments' => ['array', 'max:6'],
-            'payments.*.payment_account_id' => ['required', 'integer'],
-            'payments.*.amount' => ['required', 'numeric', 'gt:0'],
-            'payments.*.reference_no' => ['nullable', 'string', 'max:60'],
-            'notes' => ['nullable', 'string', 'max:255'],
-        ]);
-
-        if ($validator->fails()) {
-            return ['ok' => false, 'message' => $validator->errors()->first()];
-        }
-
-        $items = $payload['items'] ?? [];
-        $sets = $payload['deal_sets'] ?? [];
-
-        if (! $items && ! $sets) {
-            return ['ok' => false, 'message' => 'The cart is empty.'];
-        }
-
-        $usable = PaymentAccount::query()->active()->usableAt($this->branchId)->pluck('id')->all();
-
-        foreach ($payload['payments'] ?? [] as $payment) {
-            if (! in_array((int) $payment['payment_account_id'], $usable, true)) {
-                return ['ok' => false, 'message' => 'One of the selected payment accounts is not available at this branch.'];
-            }
-        }
-
-        // Cashiers may sell at retail or wholesale price only; managers can override.
-        if (! $user->canManage()) {
-            $prices = ProductVariant::query()->whereIn('id', collect($items)->pluck('variant_id'))->get(['id', 'retail_price', 'wholesale_price'])->keyBy('id');
-
-            foreach ($items as $item) {
-                $variant = $prices->get($item['variant_id']);
-                $allowed = $variant ? [(float) $variant->retail_price, (float) $variant->wholesale_price] : [];
-
-                if (! collect($allowed)->contains(fn ($p) => abs($p - (float) $item['unit_price']) < 0.01)) {
-                    return ['ok' => false, 'message' => 'Only managers can change item prices. Use a discount instead.'];
-                }
-            }
-        }
-
-        try {
-            // Price cuts that apply by themselves on the loose lines, then each
-            // deal set as the cashier built it (every set is its own deal group).
-            $lines = $engine->apply($this->dealLines($items), $this->autoDeals($engine))['lines'];
-            $cards = $engine->liveDeals('pos')->filter(fn (Deal $deal) => $deal->isSet())->keyBy('id');
-            $group = 0;
-            $sold = [];
-
-            foreach ($sets as $set) {
-                $deal = $cards->get((int) $set['deal_id'])
-                    ?? throw new BusinessException('A deal on this bill has ended or was switched off. Remove it and add it again.');
-                $sold[$deal->id] = ($sold[$deal->id] ?? 0) + (int) $set['qty'];
-
-                if ($deal->max_per_bill && $sold[$deal->id] > $deal->max_per_bill) {
-                    throw new BusinessException("\"{$deal->name}\" can be sold {$deal->max_per_bill} ".($deal->max_per_bill === 1 ? 'time' : 'times').' per bill.');
-                }
-
-                for ($n = 0; $n < (int) $set['qty']; $n++) {
-                    array_push($lines, ...$engine->set($deal, $set['pieces'], ++$group));
-                }
-            }
-
-            $sale = $sales->create([
-                'branch_id' => $this->branchId,
-                'customer_id' => $payload['customer_id'] ?? null,
-                'items' => $lines,
-                'discount' => $payload['discount'] ?? 0,
-                'tax_rate' => ! empty($payload['apply_tax']) ? (float) tenant()->tax_rate : 0,
-                'payments' => $payload['payments'] ?? [],
-                'exchange_return_id' => $this->exchangeId,
-                'notes' => $payload['notes'] ?? null,
-            ]);
-        } catch (BusinessException $e) {
-            return ['ok' => false, 'message' => $e->getMessage()];
-        }
-
-        $this->exchangeId = null;
-        $tendered = round((float) ($payload['tendered'] ?? 0), 2);
-        $change = round((float) ($payload['change'] ?? 0), 2);
-
-        return [
-            'ok' => true,
-            'sale' => [
-                'id' => $sale->id,
-                'invoice' => $sale->invoice_number,
-                'total' => (float) $sale->total_amount,
-                'paid' => (float) $sale->paid_amount,
-                'due' => (float) $sale->due_amount,
-                'customer' => $sale->customer_name,
-            ],
-            'receipt_url' => route('app.sales.receipt', array_filter(['sale' => $sale->id, 'autoprint' => 1, 'tendered' => $tendered ?: null, 'change' => $change ?: null])),
-            'view_url' => route('app.sales.show', $sale),
-            'stock' => $sale->items->groupBy('product_variant_id')->map->sum('quantity'),
-        ];
-    }
-
-    protected function productPayload(Product $product, $variants): array
-    {
-        return [
-            'id' => $product->id,
-            'n' => $product->name,
-            'sku' => $product->sku,
-            'c' => $product->category_id,
-            'img' => $product->image_url,
-            'v' => $variants->map(fn ($v) => [
-                'id' => $v->id,
-                's' => $v->sku,
-                'bc' => $v->barcode,
-                'co' => $v->color_id,
-                'sz' => $v->size_id,
-                'p' => (float) $v->retail_price,
-                'w' => (float) $v->wholesale_price,
-                'q' => (int) $v->stock,
-            ])->values()->all(),
-        ];
-    }
-
-    protected function customerPayload(Customer $customer): array
-    {
-        $balance = (float) $customer->current_balance;
-
-        return [
-            'id' => $customer->id,
-            'label' => $customer->name,
-            'phone' => $customer->phone,
-            'balance' => $balance,
-            'sub' => $customer->phone.($balance > 0 ? ' · Due '.money($balance) : ($balance < 0 ? ' · Advance '.money(abs($balance)) : '')),
-        ];
-    }
-
-    public function with(): array
+    public function with(PosCatalog $catalog): array
     {
         $tenant = tenant();
         $user = auth('web')->user();
-        $accounts = PaymentAccount::query()->active()->usableAt($this->branchId)
-            ->orderByRaw("FIELD(account_type, 'cash_drawer', 'bank', 'wallet')")->get();
+        $branch = Branch::query()->findOrFail($this->branchId);
         $exchange = $this->exchangeId ? SaleReturn::query()->with('customer', 'sale')->find($this->exchangeId) : null;
+        $settings = $catalog->settings($branch, $user);
 
         return [
-            'branch' => Branch::query()->find($this->branchId),
+            'branch' => $branch,
             'branches' => $user->isOwner() ? tenancy()->branches() : collect(),
             'user' => $user,
             'config' => [
-                'currency' => $tenant->currency_symbol,
-                'taxRate' => (float) $tenant->tax_rate,
-                'storageKey' => 'sgms-pos-'.$tenant->id.'-'.$this->branchId,
-                'canEditPrice' => $user->canManage(),
-                'autoPrint' => (bool) $tenant->setting('auto_print', true),
-                'deals' => $this->dealCards(app(DealEngine::class)),
-                'autoDeals' => $this->autoDeals(app(DealEngine::class))->count(),
-                'categories' => Catalog::categories(),
-                'colors' => Catalog::colors(),
-                'sizes' => Catalog::sizes(),
-                'accounts' => $accounts->map(fn ($a) => ['id' => $a->id, 'name' => $a->account_name, 'type' => $a->account_type, 'icon' => $a->icon])->values(),
-                'cashAccountId' => $accounts->first(fn ($a) => $a->account_type === PaymentAccount::TYPE_CASH && $a->branch_id === $this->branchId)?->id,
+                ...$settings,
+                'autoDealCount' => count($settings['autoDeals']),
+                'tenantId' => $tenant->id,
+                'branchId' => $branch->id,
+                'storageKey' => 'sgms-pos-'.$tenant->id.'-'.$branch->id,
+                'user' => ['id' => $user->id, 'name' => $user->name, 'manager' => $user->canManage()],
+                'urls' => [
+                    'till' => route('app.pos.till'),
+                    'data' => route('app.pos.data'),
+                    'sync' => route('app.pos.sync'),
+                    'lookup' => route('app.pos.lookup'),
+                    'invoice' => route('app.pos.invoice'),
+                    'page' => route('app.pos'),
+                    'worker' => asset('pos-sw.js'),
+                    'scope' => parse_url(route('app.pos'), PHP_URL_PATH),
+                    'saleShow' => route('app.sales.show', ['sale' => '__ID__']),
+                    'receipt' => route('app.sales.receipt', ['sale' => '__ID__']),
+                    'login' => tenant()->staffLoginUrl(),
+                ],
                 'exchange' => $exchange ? [
                     'id' => $exchange->id,
+                    'ref' => null,
                     'number' => $exchange->return_number,
                     'credit' => $exchange->exchange_credit,
-                    'customer' => $exchange->customer ? $this->customerPayload($exchange->customer) : null,
+                    'customer' => $exchange->customer ? $catalog->customerPayload($exchange->customer) : null,
                 ] : null,
             ],
         ];
@@ -403,12 +107,20 @@ new #[Layout('layouts.pos')] #[Title('POS Terminal')] class extends Component {
         @endif
 
         <div class="ms-auto d-flex align-items-center gap-1">
-            <span class="d-none d-lg-inline text-muted small me-2"><kbd>F2</kbd> search · <kbd>F9</kbd> pay</span>
+            <span class="d-none d-xl-inline text-muted small me-2"><kbd>F2</kbd> search · <kbd>F9</kbd> pay</span>
+            <button type="button" class="pos-net" :class="netClass" x-on:click="syncOpen = true" :title="online ? 'Updated ' + ago(dataAt) : 'Offline since ' + ago(lastContact)">
+                <i :class="syncing || refreshing ? 'ri-refresh-line ri-spin' : (online && !signedOut ? 'ri-wifi-line' : 'ri-wifi-off-line')"></i>
+                <span class="d-none d-sm-inline" x-text="netLabel"></span>
+                <span class="pos-net-count" x-show="queue.length" x-text="queue.length" x-cloak></span>
+            </button>
+            <button type="button" class="btn btn-light-info btn-sm" x-on:click="openReturn()" title="Return / refund / exchange">
+                <i class="ri-arrow-go-back-line"></i><span class="d-none d-sm-inline ms-1">Return</span>
+            </button>
             <button type="button" class="btn btn-light-warning btn-sm position-relative" x-on:click="heldOpen = true" title="Held carts">
                 <i class="ri-pause-circle-line"></i><span class="d-none d-sm-inline ms-1">Held</span>
                 <span class="position-absolute top-0 start-100 translate-middle badge rounded-pill bg-warning" x-show="held.length" x-text="held.length"></span>
             </button>
-            <button type="button" class="btn icon-btn btn-text-primary rounded-circle" x-on:click="load()" title="Refresh stock"><i class="ri-refresh-line" :class="{ 'ri-spin': loading }"></i></button>
+            <button type="button" class="btn icon-btn btn-text-primary rounded-circle" x-on:click="refresh(true)" title="Refresh products and stock"><i class="ri-download-cloud-2-line"></i></button>
             <button type="button" class="btn icon-btn btn-text-primary rounded-circle d-none d-sm-inline-flex" data-sgms-fullscreen title="Fullscreen"><i class="ri-fullscreen-line"></i></button>
             <button type="button" class="btn icon-btn btn-text-primary rounded-circle" data-sgms-theme-toggle title="Theme"><i class="ri-contrast-2-line"></i></button>
             <div class="dropdown">
@@ -419,13 +131,33 @@ new #[Layout('layouts.pos')] #[Title('POS Terminal')] class extends Component {
                     <div class="px-3 py-2"><div class="fw-semibold">{{ $user->name }}</div><small class="text-muted">{{ $user->role_label }}</small></div>
                     <div class="dropdown-divider"></div>
                     <a class="dropdown-item" href="{{ route('app.sales.index') }}"><i class="ri-file-list-3-line me-2"></i>Today's sales</a>
-                    <a class="dropdown-item" href="{{ route('app.returns.create') }}"><i class="ri-arrow-go-back-line me-2"></i>Return / exchange</a>
+                    <button type="button" class="dropdown-item" x-on:click="openReturn()"><i class="ri-arrow-go-back-line me-2"></i>Return / exchange</button>
+                    <button type="button" class="dropdown-item" x-on:click="syncOpen = true"><i class="ri-wifi-line me-2"></i>Till &amp; sync</button>
                     <div class="dropdown-divider"></div>
-                    <form method="POST" action="{{ route('app.logout') }}">@csrf<button class="dropdown-item text-danger"><i class="ri-logout-box-r-line me-2"></i>Sign out</button></form>
+                    <form method="POST" action="{{ route('app.logout') }}" x-on:submit="guardLogout($event)">@csrf<button class="dropdown-item text-danger"><i class="ri-logout-box-r-line me-2"></i>Sign out</button></form>
                 </div>
             </div>
         </div>
     </header>
+
+    {{-- Offline notices --}}
+    <div class="pos-notice is-warn" x-show="signedOut" x-cloak>
+        <i class="ri-lock-line"></i>
+        <span class="flex-grow-1">You are signed out. Sales stay on this till<span x-show="queue.length"> (<b x-text="queue.length"></b> waiting)</span> and are sent once you sign in again.</span>
+        <a :href="config.urls.login" class="btn btn-sm btn-warning">Sign in</a>
+    </div>
+    <div class="pos-notice is-off" x-show="!online && !signedOut" x-cloak>
+        <i class="ri-wifi-off-line"></i>
+        <span class="flex-grow-1">
+            <b>Offline.</b> Selling from the copy on this till<span x-show="dataAt"> (updated <span x-text="ago(dataAt)"></span>)</span>.
+            <span x-show="queue.length"><b x-text="queue.length"></b> waiting to be sent.</span>
+            <span class="fw-semibold" x-show="stale">Not synced for over 24 hours: prices and stock may be out of date.</span>
+        </span>
+    </div>
+    <div class="pos-notice is-error" x-show="noTill" x-cloak>
+        <i class="ri-error-warning-line"></i>
+        <span class="flex-grow-1">This device is not set up as a till yet. Connect it to the internet and open the POS once; after that it can sell offline.</span>
+    </div>
 
     <div class="pos-shell">
         {{-- ================= Catalogue ================= --}}
@@ -539,10 +271,11 @@ new #[Layout('layouts.pos')] #[Title('POS Terminal')] class extends Component {
                     <button type="button" class="btn btn-sm btn-light d-lg-none" x-on:click="cartOpen = false"><i class="ri-close-line"></i></button>
                 </div>
 
-                <template x-if="config.exchange">
+                <template x-if="exchange">
                     <div class="alert alert-info py-2 px-3 mb-2 small d-flex align-items-center gap-2">
                         <i class="ri-exchange-line fs-5"></i>
-                        <div>Exchange <b x-text="config.exchange.number"></b> — credit <b x-text="money(config.exchange.credit)"></b></div>
+                        <div class="flex-grow-1">Exchange <b x-text="exchange.number"></b> — credit <b x-text="money(exchange.credit)"></b></div>
+                        <button type="button" class="btn btn-sm p-0 text-info" x-on:click="dropExchange()" title="Remove the credit from this bill"><i class="ri-close-line"></i></button>
                     </div>
                 </template>
 
@@ -554,11 +287,11 @@ new #[Layout('layouts.pos')] #[Title('POS Terminal')] class extends Component {
                             <div class="fw-semibold text-truncate" x-text="customer ? customer.label : 'Walk-in Customer'"></div>
                             <small class="text-muted d-block text-truncate" x-text="customer ? customer.sub : 'Tap to select a registered customer'"></small>
                         </div>
-                        <button type="button" class="btn btn-sm btn-light" x-show="customer && !config.exchange?.customer" x-on:click.stop="walkIn()" title="Walk-in"><i class="ri-close-line"></i></button>
+                        <button type="button" class="btn btn-sm btn-light" x-show="customer && !exchange?.customer" x-on:click.stop="walkIn()" title="Walk-in"><i class="ri-close-line"></i></button>
                         <i class="ri-arrow-down-s-line text-muted" x-show="!customer"></i>
                     </div>
                     <div class="dropdown-menu shadow w-100 p-2" :class="{ show: customerOpen }" x-show="customerOpen" x-cloak style="z-index: 1050">
-                        <input x-ref="customerSearch" type="search" class="form-control form-control-sm mb-2" placeholder="Name or phone…" x-model="customerQuery" x-on:input.debounce.300ms="searchCustomers()">
+                        <input x-ref="customerSearch" type="search" class="form-control form-control-sm mb-2" placeholder="Name or phone…" x-model="customerQuery" x-on:input.debounce.120ms="searchCustomers()">
                         <div style="max-height: 240px; overflow-y: auto">
                             <button type="button" class="dropdown-item rounded py-2" x-on:click="walkIn(); customerOpen = false"><i class="ri-walk-line me-2"></i>Walk-in Customer</button>
                             <template x-for="c in customerResults" :key="c.id">
@@ -566,7 +299,7 @@ new #[Layout('layouts.pos')] #[Title('POS Terminal')] class extends Component {
                                     <div class="text-start"><div class="fw-medium" x-text="c.label"></div><small class="text-muted d-block" x-text="c.sub"></small></div>
                                 </button>
                             </template>
-                            <div class="small text-muted px-2" x-show="customerLoading">Searching…</div>
+                            <div class="small text-muted px-2 py-1" x-show="!customerResults.length">No customer found. Add them below.</div>
                         </div>
                         <button type="button" class="btn btn-sm btn-light-primary w-100 mt-2" x-on:click="newCustomer.open = true; customerOpen = false; newCustomer.name = customerQuery"><i class="ri-user-add-line me-1"></i>New customer</button>
                     </div>
@@ -723,7 +456,7 @@ new #[Layout('layouts.pos')] #[Title('POS Terminal')] class extends Component {
                                         <template x-for="sz in pickerSizes" :key="'c' + co + '-' + sz">
                                             <td>
                                                 <template x-if="pickerCell(co, sz)">
-                                                    <button type="button" class="variant-cell" :disabled="pickerCell(co, sz).q <= 0" x-on:click="addVariant(pickerCell(co, sz).id)">
+                                                    <button type="button" class="variant-cell" :disabled="strictStock && pickerCell(co, sz).q <= 0" x-on:click="addVariant(pickerCell(co, sz).id)">
                                                         <span class="fw-semibold" x-text="money(pickerCell(co, sz).p).replace('.00', '')"></span>
                                                         <small x-text="pickerCell(co, sz).q > 0 ? pickerCell(co, sz).q + ' in stock' : 'Sold out'"></small>
                                                     </button>
@@ -755,7 +488,8 @@ new #[Layout('layouts.pos')] #[Title('POS Terminal')] class extends Component {
                         <div class="modal-body text-center py-5">
                             <span class="success-check mb-3"><i class="ri-check-line"></i></span>
                             <h4 class="fw-semibold mb-1">Sale completed</h4>
-                            <p class="text-muted mb-3"><span x-text="result.sale.invoice"></span> · <span x-text="result.sale.customer"></span></p>
+                            <p class="text-muted mb-2"><span x-text="result.sale.invoice"></span> · <span x-text="result.sale.customer"></span></p>
+                            <p class="small text-warning mb-3" x-show="!result.live"><i class="ri-wifi-off-line me-1"></i>Saved on this till. It is sent to the server when the internet is back.</p>
                             <div class="d-inline-flex flex-column gap-1 text-start border rounded-3 p-3 mb-4" style="min-width: 260px">
                                 <div class="d-flex justify-content-between gap-4"><span class="text-muted">Total</span><b x-text="money(result.sale.total)"></b></div>
                                 <div class="d-flex justify-content-between gap-4"><span class="text-muted">Paid</span><span x-text="money(result.sale.paid)"></span></div>
@@ -763,8 +497,8 @@ new #[Layout('layouts.pos')] #[Title('POS Terminal')] class extends Component {
                                 <div class="d-flex justify-content-between gap-4 fs-4 text-success" x-show="result.change > 0"><span>Change</span><b x-text="money(result.change)"></b></div>
                             </div>
                             <div class="d-flex flex-wrap justify-content-center gap-2">
-                                <button type="button" class="btn btn-light-primary" x-on:click="SGMS.print(result.receipt_url)"><i class="ri-printer-line me-1"></i>Print receipt</button>
-                                <a :href="result.view_url" class="btn btn-light"><i class="ri-file-text-line me-1"></i>View invoice</a>
+                                <button type="button" class="btn btn-light-primary" x-on:click="printResult()"><i class="ri-printer-line me-1"></i>Print receipt</button>
+                                <a :href="result.view_url" class="btn btn-light" x-show="result.live"><i class="ri-file-text-line me-1"></i>View invoice</a>
                                 <button type="button" class="btn btn-primary px-4" x-on:click="newSale()" x-init="$el.focus()"><i class="ri-add-line me-1"></i>New sale</button>
                             </div>
                         </div>
@@ -913,7 +647,7 @@ new #[Layout('layouts.pos')] #[Title('POS Terminal')] class extends Component {
                             <template x-if="dealPick.phase === 'product'">
                                 <div class="deal-products">
                                     <template x-for="p in stepProducts(dealPick.deal, dealPick.step)" :key="'dp' + p.id">
-                                        <button type="button" class="pos-product" :class="{ 'is-out': productRemaining(p) <= 0 }" :disabled="productRemaining(p) <= 0" x-on:click="pickDealProduct(p)">
+                                        <button type="button" class="pos-product" :class="{ 'is-out': productRemaining(p) <= 0 }" :disabled="strictStock && productRemaining(p) <= 0" x-on:click="pickDealProduct(p)">
                                             <div class="pos-thumb">
                                                 <template x-if="p.img"><img :src="p.img" :alt="p.n" loading="lazy"></template>
                                                 <template x-if="!p.img"><span class="initials" x-text="initials(p.n)"></span></template>
@@ -947,7 +681,7 @@ new #[Layout('layouts.pos')] #[Title('POS Terminal')] class extends Component {
                                                         <template x-for="sz in dealPickSizes" :key="'dc' + co + '-' + sz">
                                                             <td>
                                                                 <template x-if="dealCell(co, sz)">
-                                                                    <button type="button" class="variant-cell" :disabled="pickRemaining(dealCell(co, sz).id) <= 0" x-on:click="pickDealVariant(dealCell(co, sz).id)">
+                                                                    <button type="button" class="variant-cell" :disabled="!pickable(dealCell(co, sz).id)" x-on:click="pickDealVariant(dealCell(co, sz).id)">
                                                                         <span class="fw-semibold" x-text="money(dealCell(co, sz).p).replace('.00', '')"></span>
                                                                         <small x-text="pickRemaining(dealCell(co, sz).id) > 0 ? pickRemaining(dealCell(co, sz).id) + ' left' : 'Sold out'"></small>
                                                                     </button>
@@ -1012,6 +746,192 @@ new #[Layout('layouts.pos')] #[Title('POS Terminal')] class extends Component {
                             </div>
                         </template>
                         <div x-show="!held.length"><x-empty-state icon="ri-pause-circle-line" title="No held carts" text="Use the pause button in the cart to park a sale." /></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    {{-- ================= Return / refund / exchange ================= --}}
+    <div class="sgms-modal" x-show="ret" x-cloak>
+        <div class="sgms-modal-backdrop" x-on:click="closeReturn()"></div>
+        <div class="modal modal-sheet show" style="display:block" x-on:mousedown.self="closeReturn()">
+            <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable modal-lg">
+                <template x-if="ret">
+                    <div class="modal-content">
+                        <div class="modal-header position-relative">
+                            <div>
+                                <h5 class="modal-title fw-semibold"><i class="ri-arrow-go-back-line text-info me-1"></i>Return / exchange</h5>
+                                <small class="text-muted" x-text="ret.phase === 'find' ? 'Scan the receipt or type the invoice number' : (ret.phase === 'done' ? 'Done' : ret.sale.n + ' · ' + (ret.sale.cn || 'Walk-in Customer'))"></small>
+                            </div>
+                            <button type="button" class="btn-close" x-on:click="closeReturn()" :disabled="ret.saving"></button>
+                        </div>
+
+                        {{-- Find the invoice --}}
+                        <template x-if="ret.phase === 'find'">
+                            <div class="modal-body">
+                                <form class="d-flex gap-2 mb-2" x-on:submit.prevent="findSale()">
+                                    <div class="pos-search flex-grow-1">
+                                        <i class="ri-barcode-box-line"></i>
+                                        <input x-ref="retSearch" type="search" class="form-control" x-model="ret.query" placeholder="MAIN-T1-00042, INV-000123 or 123" autocomplete="off">
+                                    </div>
+                                    <button type="submit" class="btn btn-primary" :disabled="ret.finding"><span x-show="!ret.finding">Find</span><span x-show="ret.finding" class="spinner-border spinner-border-sm"></span></button>
+                                </form>
+                                <div class="text-danger small mb-2" x-show="ret.error" x-text="ret.error"></div>
+                                <div class="small text-muted mb-2">Recent sales on this till's branch</div>
+                                <div class="list-group">
+                                    <template x-for="s in recentSales" :key="(s.id || s.ref) + s.n">
+                                        <button type="button" class="list-group-item list-group-item-action d-flex align-items-center gap-2" x-on:click="pickSale(s)">
+                                            <div class="min-w-0 flex-grow-1">
+                                                <div class="fw-semibold"><span x-text="s.n"></span> <span class="badge bg-warning-subtle text-warning ms-1" x-show="s.local">On this till</span></div>
+                                                <small class="text-muted" x-text="(s.cn || 'Walk-in') + ' · ' + new Date(s.at).toLocaleString()"></small>
+                                            </div>
+                                            <b class="tabular-nums" x-text="money(s.total)"></b>
+                                        </button>
+                                    </template>
+                                </div>
+                                <div class="text-muted small text-center py-3" x-show="!recentSales.length">No sales on this till yet.</div>
+                            </div>
+                        </template>
+
+                        {{-- Pick items and how the money goes back --}}
+                        <template x-if="ret.phase === 'items' && retSale">
+                            <div class="modal-body">
+                                <div class="d-flex justify-content-between align-items-center mb-2">
+                                    <span class="small text-muted">Items coming back</span>
+                                    <button type="button" class="btn btn-sm btn-light" x-on:click="returnAll()">Return all</button>
+                                </div>
+                                <div class="vstack gap-2 mb-3">
+                                    <template x-for="(item, i) in retSale.items" :key="'ri' + i">
+                                        <div class="border rounded-3 p-2 d-flex align-items-center gap-2" :class="{ 'opacity-50': returnable(i) <= 0 }">
+                                            <div class="min-w-0 flex-grow-1">
+                                                <div class="fw-medium text-truncate" x-text="item.name"></div>
+                                                <small class="text-muted d-block">
+                                                    <span x-text="item.var"></span> · <span x-text="item.q + ' sold'"></span><span x-show="item.rq" x-text="', ' + item.rq + ' returned'"></span>
+                                                    · <span x-text="money(item.q ? item.tp / item.q : 0) + ' each'"></span>
+                                                </small>
+                                                <span class="badge bg-success-subtle text-success mt-1" x-show="item.g"><i class="ri-gift-line me-1"></i><span x-text="item.dn + ': returns as a whole set'"></span></span>
+                                            </div>
+                                            <div class="qty-stepper" x-show="returnable(i) > 0">
+                                                <button type="button" x-on:click="setRetQty(i, (ret.qty[i] || 0) - 1)"><i class="ri-subtract-line"></i></button>
+                                                <input type="number" min="0" :max="returnable(i)" :value="ret.qty[i] || 0" x-on:change="setRetQty(i, $event.target.value)">
+                                                <button type="button" x-on:click="setRetQty(i, (ret.qty[i] || 0) + 1)"><i class="ri-add-line"></i></button>
+                                            </div>
+                                            <span class="small text-muted" x-show="returnable(i) <= 0">All returned</span>
+                                        </div>
+                                    </template>
+                                </div>
+
+                                <div class="row g-3">
+                                    <div class="col-md-6">
+                                        <label class="form-label small mb-1">Money back</label>
+                                        <select class="form-select" x-model="ret.pay">
+                                            <template x-for="a in config.accounts" :key="'ra' + a.id"><option :value="'account:' + a.id" x-text="'Refund from ' + a.name"></option></template>
+                                            <option value="ledger" :disabled="!saleCustomer(ret.sale)">Credit the customer's account</option>
+                                            <option value="exchange">Exchange: use it on new items</option>
+                                        </select>
+                                        <div class="form-check mt-2">
+                                            <input class="form-check-input" type="checkbox" id="ret-restock" x-model="ret.restock">
+                                            <label class="form-check-label small" for="ret-restock">Put the items back in stock</label>
+                                        </div>
+                                    </div>
+                                    <div class="col-md-6">
+                                        <label class="form-label small mb-1">Reason (optional)</label>
+                                        <input type="text" class="form-control" x-model="ret.reason" placeholder="Wrong size, faulty…" maxlength="255">
+                                    </div>
+                                </div>
+
+                                <div class="border-top mt-3 pt-3">
+                                    <div class="d-flex justify-content-between"><span class="text-muted">Value of the items</span><b class="tabular-nums" x-text="money(retValue.total)"></b></div>
+                                    <div class="d-flex justify-content-between text-warning" x-show="retValue.adjusted > 0"><span>Clears the unpaid balance of this bill</span><span class="tabular-nums" x-text="'-' + money(retValue.adjusted)"></span></div>
+                                    <div class="d-flex justify-content-between fs-5 fw-bold mt-1">
+                                        <span x-text="ret.pay === 'exchange' ? 'Exchange credit' : (ret.pay === 'ledger' ? 'To the account' : 'Refund')"></span>
+                                        <span class="tabular-nums text-success" x-text="money(retValue.remaining)"></span>
+                                    </div>
+                                </div>
+                            </div>
+                        </template>
+
+                        {{-- Done --}}
+                        <template x-if="ret.phase === 'done' && ret.done">
+                            <div class="modal-body text-center py-4">
+                                <span class="success-check mb-3"><i class="ri-check-line"></i></span>
+                                <h5 class="fw-semibold mb-1">Return <span x-text="ret.done.number"></span> saved</h5>
+                                <p class="text-muted mb-1" x-show="ret.done.refunded > 0">Give back <b class="text-body" x-text="money(ret.done.refunded)"></b></p>
+                                <p class="text-muted mb-1" x-show="ret.done.method === 'ledger'">Credited to the customer's account</p>
+                                <p class="small text-warning" x-show="!ret.done.live"><i class="ri-wifi-off-line me-1"></i>Saved on this till. It is sent to the server when the internet is back.</p>
+                            </div>
+                        </template>
+
+                        <div class="modal-footer">
+                            <template x-if="ret.phase === 'items'">
+                                <div class="d-flex w-100 gap-2">
+                                    <button type="button" class="btn btn-light me-auto" x-on:click="ret.phase = 'find'; ret.sale = null"><i class="ri-arrow-left-line me-1"></i>Back</button>
+                                    <button type="button" class="btn btn-success" x-on:click="saveReturn()" :disabled="ret.saving || !retCount">
+                                        <span x-show="!ret.saving"><i class="ri-check-double-line me-1"></i><span x-text="ret.pay === 'exchange' ? 'Return and pick new items' : 'Complete return'"></span></span>
+                                        <span x-show="ret.saving"><span class="spinner-border spinner-border-sm me-2"></span>Saving…</span>
+                                    </button>
+                                </div>
+                            </template>
+                            <template x-if="ret.phase === 'done'">
+                                <div class="d-flex w-100 gap-2 justify-content-end">
+                                    <button type="button" class="btn btn-light-primary" x-on:click="printReturn()"><i class="ri-printer-line me-1"></i>Print slip</button>
+                                    <button type="button" class="btn btn-primary" x-on:click="closeReturn()">Done</button>
+                                </div>
+                            </template>
+                            <template x-if="ret.phase === 'find'">
+                                <button type="button" class="btn btn-light" x-on:click="closeReturn()">Close</button>
+                            </template>
+                        </div>
+                    </div>
+                </template>
+            </div>
+        </div>
+    </div>
+
+    {{-- ================= Till & sync ================= --}}
+    <div class="sgms-modal" x-show="syncOpen" x-cloak>
+        <div class="sgms-modal-backdrop" x-on:click="syncOpen = false"></div>
+        <div class="modal modal-sheet show" style="display:block" x-on:mousedown.self="syncOpen = false">
+            <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">
+                <div class="modal-content">
+                    <div class="modal-header position-relative">
+                        <div>
+                            <h5 class="modal-title fw-semibold">Till &amp; sync</h5>
+                            <small class="text-muted"><span x-text="till ? till.label + ' · ' + till.prefix : 'Not set up yet'"></span> · {{ $branch->name }}</small>
+                        </div>
+                        <button type="button" class="btn-close" x-on:click="syncOpen = false"></button>
+                    </div>
+                    <div class="modal-body">
+                        <div class="d-flex align-items-center gap-2 mb-3">
+                            <span class="pos-net" :class="netClass"><i :class="online && !signedOut ? 'ri-wifi-line' : 'ri-wifi-off-line'"></i><span x-text="netLabel"></span></span>
+                            <span class="small text-muted ms-auto text-end">
+                                Products and stock: <span x-text="ago(dataAt)"></span><br>
+                                Last sync: <span x-text="ago(lastSync)"></span>
+                            </span>
+                        </div>
+
+                        <h6 class="mb-2">Waiting to be sent <span class="badge bg-warning-subtle text-warning" x-text="queue.length"></span></h6>
+                        <div class="list-group mb-2">
+                            <template x-for="e in queue" :key="e.ref">
+                                <div class="list-group-item d-flex align-items-start gap-2">
+                                    <i class="mt-1" :class="e.status === 'error' ? 'ri-error-warning-line text-danger' : 'ri-time-line text-warning'"></i>
+                                    <div class="min-w-0 flex-grow-1">
+                                        <div class="fw-medium" x-text="e.label"></div>
+                                        <small class="text-muted d-block" x-text="new Date(e.at).toLocaleString()"></small>
+                                        <small class="text-danger d-block" x-show="e.error" x-text="e.error"></small>
+                                    </div>
+                                    <b class="tabular-nums small" x-show="e.total" x-text="money(e.total)"></b>
+                                    <button type="button" class="btn btn-sm btn-light-danger" x-show="config.user.manager && e.status === 'error'" x-on:click="dropEntry(e)" title="Delete from this till"><i class="ri-delete-bin-line"></i></button>
+                                </div>
+                            </template>
+                        </div>
+                        <div class="text-muted small text-center py-3 border rounded-3" x-show="!queue.length"><i class="ri-checkbox-circle-line text-success me-1"></i>Everything on this till has been sent.</div>
+                        <p class="small text-muted mt-3 mb-0">Sales made offline are sent automatically when the internet is back. Anything unusual (stock below zero, changed prices) is marked on the sale for a manager to check.</p>
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-light me-auto" x-on:click="refresh(true)" :disabled="refreshing"><i class="ri-download-cloud-2-line me-1"></i>Update products</button>
+                        <button type="button" class="btn btn-primary" x-on:click="syncNow(true)" :disabled="syncing || !queue.length"><i class="ri-upload-cloud-2-line me-1"></i>Send now</button>
                     </div>
                 </div>
             </div>

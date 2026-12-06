@@ -21,6 +21,8 @@ class LandingController extends Controller
             'demoStoreUrl' => $demoShop?->storeIsLive() ? $demoShop->storeUrl() : null,
             'resetTime' => Demo::resetTime(),
             'whatsapp' => Demo::whatsappUrl(),
+            // The shop this device last signed in to (staff have no shared login page).
+            'staffLogin' => \App\Support\StaffLogin::rememberedShop(request()),
             'themes' => Themes::ALL,
             'plans' => collect(config('sgms.plans'))->map(fn ($plan, $key) => $plan + [
                 'name' => Tenant::PLANS[$key] ?? ucfirst($key),

@@ -41,6 +41,14 @@ new #[Layout('layouts.app')] #[Title('Returns & Exchanges')] class extends Compo
         $this->openModal('settle-exchange');
     }
 
+    /** A manager has checked an offline return flagged at sync. */
+    public function markReviewed(int $id): void
+    {
+        abort_unless(auth('web')->user()->canManage(), 403);
+        SaleReturn::query()->inBranchScope()->whereKey($id)->update(['reviewed_at' => now(), 'reviewed_by' => auth('web')->id()]);
+        $this->toast('Marked as checked.');
+    }
+
     public function settle(SaleReturnService $service): void
     {
         $return = SaleReturn::query()->inBranchScope()->findOrFail($this->settleId);
@@ -93,7 +101,10 @@ new #[Layout('layouts.app')] #[Title('Returns & Exchanges')] class extends Compo
                 <tbody>
                     @forelse ($returns as $r)
                         <tr wire:key="r-{{ $r->id }}">
-                            <td data-label="Return" class="fw-semibold">{{ $r->return_number }}</td>
+                            <td data-label="Return" class="fw-semibold">
+                                {{ $r->return_number }}
+                                @if ($r->made_offline)<div><span class="badge bg-secondary-subtle text-secondary"><i class="ri-wifi-off-line me-1"></i>Offline</span>@if ($r->needsReview()) <span class="badge bg-warning-subtle text-warning" title="{{ collect($r->review_flags)->pluck('message')->implode(' ') }}">Check</span> @if (auth('web')->user()->canManage())<button type="button" class="btn btn-link btn-sm p-0 small" wire:click="markReviewed({{ $r->id }})">Mark checked</button>@endif @endif</div>@endif
+                            </td>
                             <td data-label="Date" class="small">{{ $r->return_date->format('d M Y h:i A') }}</td>
                             <td data-label="Invoice"><a href="{{ route('app.sales.show', $r->sale_id) }}" wire:navigate>{{ $r->sale->invoice_number }}</a></td>
                             <td data-label="Customer">{{ $r->customer?->name ?? 'Walk-in' }}</td>

@@ -17,6 +17,7 @@
     <script src="{{ asset('assets/libs/apexcharts/apexcharts.min.js') }}"></script>
 @endif
 @if (! empty($pos))
+    <script src="{{ asset('js/pos-offline.js') }}?v={{ @filemtime(public_path('js/pos-offline.js')) }}"></script>
     <script src="{{ asset('js/pos.js') }}?v={{ @filemtime(public_path('js/pos.js')) }}"></script>
 @endif
 <script>window.SGMS_CURRENCY = @js(tenant()?->currency_symbol ?? 'Rs.');</script>

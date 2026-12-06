@@ -194,6 +194,40 @@
     }
   });
 
+  /* Offline POS: sales a till has not sent yet live in this browser only. */
+  const posPending = (tenant) => {
+    try { return Number(JSON.parse(store.get('sgms-pos-pending') || '{}')[tenant] || 0); } catch (e) { return 0; }
+  };
+
+  // Never sign out while a till on this device still holds unsent sales.
+  document.addEventListener('submit', (e) => {
+    const form = e.target.closest('form[data-sgms-logout]');
+    const count = form ? posPending(form.dataset.tenant) : 0;
+    if (!count) return;
+    e.preventDefault();
+    SGMS.confirm({
+      title: 'Sales are waiting to be sent',
+      text: `${count} offline ${count === 1 ? 'sale or return is' : 'sales or returns are'} still on this device. Open the POS while online so it can send them, then sign out.`,
+      confirmText: 'Open the POS', icon: 'warning', danger: false,
+    }).then((go) => { if (go && form.dataset.pos) window.location.href = form.dataset.pos; });
+  }, true);
+
+  // A reminder on back-office pages while the POS on this device has unsent sales.
+  const posReminder = () => {
+    const form = document.querySelector('form[data-sgms-logout]');
+    document.getElementById('sgms-pos-pending')?.remove();
+    const count = form ? posPending(form.dataset.tenant) : 0;
+    if (!count || !form.dataset.pos) return;
+    const bar = document.createElement('a');
+    bar.id = 'sgms-pos-pending';
+    bar.href = form.dataset.pos;
+    bar.className = 'sgms-pos-pending';
+    bar.innerHTML = `<i class="ri-wifi-off-line"></i> ${count} offline ${count === 1 ? 'change' : 'changes'} (sales, returns, customers) waiting on this device. Open the POS to send them.`;
+    document.body.appendChild(bar);
+  };
+  document.addEventListener('DOMContentLoaded', posReminder);
+  document.addEventListener('livewire:navigated', posReminder);
+
   document.addEventListener('livewire:init', () => {
     Livewire.on('toast', (event) => {
       const detail = Array.isArray(event) ? event[0] : event;

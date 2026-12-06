@@ -6,6 +6,7 @@ use App\Http\Controllers\DemoController;
 use App\Http\Controllers\LandingController;
 use App\Http\Controllers\OrderProofController;
 use App\Http\Controllers\PdfController;
+use App\Http\Controllers\PosController;
 use App\Http\Controllers\PrintController;
 use App\Http\Controllers\Store\CartController;
 use App\Http\Controllers\Store\StorefrontController;
@@ -22,6 +23,7 @@ use Livewire\Volt\Volt;
 |--------------------------------------------------------------------------
 | /admin            Platform super admin        (superadmin guard)
 | /                 Product landing page + one-click demo sign-in (/demo/{role})
+| /{shop}/admin     Shop staff sign-in page (owner, managers, cashiers)
 | /app              Shop staff + POS            (web guard, tenant from user)
 | /{shop}           Online store                (public, tenant from slug)
 | /{shop}/account   Customer account            (customer guard, tenant from slug)
@@ -55,11 +57,8 @@ Route::prefix('admin')->name('admin.')->group(function () {
 /* -------------------------------------------------------------------------
  | Shop staff (owner / manager / cashier)
  * ---------------------------------------------------------------------- */
+// Staff sign in on their shop's own page: /{shop}/admin (see below).
 Route::prefix('app')->name('app.')->group(function () {
-    Route::middleware('guest:web')->group(function () {
-        Volt::route('login', 'app.auth.login')->name('login');
-    });
-
     Route::middleware(['auth:web', 'tenant'])->group(function () {
         Route::post('logout', [AuthController::class, 'logoutStaff'])->name('logout');
         Route::post('branch', BranchSwitchController::class)->name('branch.switch');
@@ -68,6 +67,15 @@ Route::prefix('app')->name('app.')->group(function () {
         Volt::route('/', 'app.dashboard')->name('dashboard');
         Volt::route('pos', 'app.pos')->name('pos');
         Volt::route('profile', 'app.profile')->name('profile');
+
+        // The POS talks to these (it also works offline: public/js/pos-offline.js).
+        Route::prefix('pos')->name('pos.')->controller(PosController::class)->group(function () {
+            Route::post('till', 'till')->name('till');
+            Route::get('data', 'data')->name('data');
+            Route::post('sync', 'sync')->name('sync')->middleware('throttle:120,1');
+            Route::get('lookup', 'lookup')->name('lookup');
+            Route::get('invoice', 'invoice')->name('invoice');
+        });
 
         Volt::route('sales', 'app.sales.index')->name('sales.index');
         Volt::route('sales/{sale}', 'app.sales.show')->name('sales.show');
@@ -127,6 +135,7 @@ Route::prefix('app')->name('app.')->group(function () {
         Route::middleware('role:owner')->group(function () {
             Volt::route('branches', 'app.branches')->name('branches');
             Volt::route('users', 'app.users')->name('users');
+            Volt::route('tills', 'app.tills')->name('tills');
             Volt::route('settings', 'app.settings.index')->name('settings');
             Volt::route('settings/store', 'app.settings.store')->name('settings.store');
             Volt::route('settings/appearance', 'app.settings.appearance')->name('settings.appearance');
@@ -143,6 +152,9 @@ Route::get('portal/{tenant}/{path?}', fn (string $tenant, string $path = '') => 
     ->where('path', '.*');
 
 Route::prefix('{tenant}')->where(['tenant' => Tenant::SLUG_ROUTE_PATTERN])->middleware('portal.tenant')->group(function () {
+    // The shop's staff sign-in page (owner, managers, cashiers). Works while the store is closed.
+    Volt::route('admin', 'app.auth.login')->name('staff.login');
+
     // Customer account (purchase history, statement, online orders)
     Route::prefix('account')->name('portal.')->group(function () {
         Route::middleware('guest:customer')->group(function () {
