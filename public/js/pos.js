@@ -102,6 +102,8 @@ document.addEventListener('alpine:init', () => {
     dataAt: null,
     lastSync: null,
     clock: Date.now(),
+    // Can this device open the POS with no internet? (needs the service worker, so HTTPS or localhost)
+    canReopen: !!(navigator.serviceWorker && navigator.serviceWorker.controller),
 
     async init() {
       this.applyLists();
@@ -119,6 +121,25 @@ document.addEventListener('alpine:init', () => {
       window.addEventListener('keydown', this._onKey);
       window.addEventListener('online', this._online);
       window.addEventListener('offline', this._offline);
+
+      // Safety net while offline on a device that can't reopen the POS without internet:
+      // ask before a refresh, closing the tab or following a link away from the till.
+      this._unload = (e) => {
+        if (this.online || this.canReopen) return;
+        e.preventDefault();
+        e.returnValue = '';
+      };
+      this._leave = (e) => {
+        if (this.online || this.canReopen || e.defaultPrevented || e.button !== 0) return;
+        const link = e.target.closest && e.target.closest('a[href]');
+        if (!link || link.target === '_blank' || link.hasAttribute('download') || link.getAttribute('href').startsWith('#')) return;
+        if (!window.confirm('You are offline. If you leave the POS now it cannot open again until the internet is back.\n\nSales already made are kept on this device. Leave anyway?')) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+        }
+      };
+      window.addEventListener('beforeunload', this._unload);
+      document.addEventListener('click', this._leave, true);
       this._timers = [
         setInterval(() => { this.clock = Date.now(); }, 30000),
         setInterval(() => this.refresh(), 3 * 60000),
@@ -142,13 +163,17 @@ document.addEventListener('alpine:init', () => {
       }
 
       if (!this.products.length && !navigator.onLine) this.loading = false;
-      P.worker.register(config.urls.worker, config.urls.scope);
+      if (await P.worker.register(config.urls.worker, config.urls.scope)) this.canReopen = true;
+      // Ask the browser to keep this till's data even when the disk runs low (HTTPS only).
+      if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => null);
     },
 
     destroy() {
       window.removeEventListener('keydown', this._onKey);
       window.removeEventListener('online', this._online);
       window.removeEventListener('offline', this._offline);
+      window.removeEventListener('beforeunload', this._unload);
+      document.removeEventListener('click', this._leave, true);
       (this._timers || []).forEach(clearInterval);
     },
 

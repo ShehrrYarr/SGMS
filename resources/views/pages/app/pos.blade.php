@@ -152,6 +152,7 @@ new #[Layout('layouts.pos')] #[Title('POS Terminal')] class extends Component {
             <b>Offline.</b> Selling from the copy on this till<span x-show="dataAt"> (updated <span x-text="ago(dataAt)"></span>)</span>.
             <span x-show="queue.length"><b x-text="queue.length"></b> waiting to be sent.</span>
             <span class="fw-semibold" x-show="stale">Not synced for over 24 hours: prices and stock may be out of date.</span>
+            <span class="fw-semibold d-block" x-show="!canReopen">Keep this page open: don't refresh, close the browser or shut down until the internet is back. This device can't reopen the POS without internet.</span>
         </span>
     </div>
     <div class="pos-notice is-error" x-show="noTill" x-cloak>
@@ -909,6 +910,11 @@ new #[Layout('layouts.pos')] #[Title('POS Terminal')] class extends Component {
                                 Products and stock: <span x-text="ago(dataAt)"></span><br>
                                 Last sync: <span x-text="ago(lastSync)"></span>
                             </span>
+                        </div>
+
+                        <div class="alert alert-warning small py-2 d-flex gap-2" x-show="!canReopen">
+                            <i class="ri-error-warning-line"></i>
+                            <span>This device can sell through an internet drop, but it can't <b>reopen</b> the POS without internet: the site needs HTTPS for that. Keep the page open while offline. Sales waiting here are kept even if the device is switched off, and are sent once it is back online.</span>
                         </div>
 
                         <h6 class="mb-2">Waiting to be sent <span class="badge bg-warning-subtle text-warning" x-text="queue.length"></span></h6>
